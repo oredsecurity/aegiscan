@@ -1,4 +1,4 @@
-"""High-throughput, multi-core, resumable scan engine engineered for 200 GB+ directories."""
+"""High-throughput, multi-core, resumable scan engine engineered for large-scale directories."""
 
 from __future__ import annotations
 
@@ -167,7 +167,7 @@ def analyze_single_file(
     masq_findings = check_masquerading(path, magic)
     findings.extend(masq_findings)
 
-    # Stage 2: 200 GB Fast-Triage Path for verified huge low-risk media/disk blobs
+    # Stage 2: Fast-Triage Path for verified huge low-risk media/disk blobs
     if (
         limits.media_fast_skip_bytes > 0
         and file_size > limits.media_fast_skip_bytes

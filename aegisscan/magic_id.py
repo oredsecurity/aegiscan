@@ -192,7 +192,7 @@ def classify_magic(header: bytes, extension: str) -> MagicResult:
     if ext in DISK_IMAGE_EXTENSIONS:
         return MagicResult(f"application/x-disk-image", FileCategory.DISK_IMAGE, f"Disk Image ({ext})")
 
-    # 7. Verified Media (enables safe fast-skip on huge 200GB media files)
+    # 7. Verified Media (enables safe fast-skip on large media blobs)
     if header.startswith(b"\x89PNG\r\n\x1a\n"):
         return MagicResult("image/png", FileCategory.MEDIA, "PNG Image")
     if header.startswith(b"\xff\xd8\xff"):

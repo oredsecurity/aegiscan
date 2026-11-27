@@ -79,13 +79,14 @@ def _capstone_disassemble_pe(file_path: Path, max_entry_insns: int = 64) -> tupl
                 ep_offset = pe.get_offset_from_rva(ep_rva)
                 ep_code = raw[ep_offset : ep_offset + 1024]
                 consecutive_int3 = 0
+                thunk_target_va: Optional[int] = None
                 for insn in md.disasm(ep_code, image_base + ep_rva):
                     if insn.mnemonic == "int3":
                         consecutive_int3 += 1
                         if consecutive_int3 > 3:
                             break
-                    else:
-                        consecutive_int3 = 0
+                        continue
+                    consecutive_int3 = 0
                     entry_lines.append(
                         {
                             "address": hex(insn.address),
@@ -94,8 +95,41 @@ def _capstone_disassemble_pe(file_path: Path, max_entry_insns: int = 64) -> tupl
                             "op_str": insn.op_str,
                         }
                     )
+                    if insn.mnemonic == "jmp" and len(entry_lines) <= 8 and insn.op_str.startswith("0x"):
+                        try:
+                            thunk_target_va = int(insn.op_str, 16)
+                        except ValueError:
+                            thunk_target_va = None
+                        break
                     if len(entry_lines) >= max_entry_insns:
                         break
+
+                # Follow standard MSVC CRT entry thunk (e.g. sub rsp; call __security_init_cookie; add rsp; jmp __scrt_common_main)
+                if thunk_target_va and thunk_target_va > image_base and len(entry_lines) < max_entry_insns:
+                    try:
+                        t_rva = thunk_target_va - image_base
+                        t_off = pe.get_offset_from_rva(t_rva)
+                        t_code = raw[t_off : t_off + 1024]
+                        t_int3 = 0
+                        for insn in md.disasm(t_code, thunk_target_va):
+                            if insn.mnemonic == "int3":
+                                t_int3 += 1
+                                if t_int3 > 3:
+                                    break
+                                continue
+                            t_int3 = 0
+                            entry_lines.append(
+                                {
+                                    "address": hex(insn.address),
+                                    "bytes": insn.bytes.hex(" "),
+                                    "mnemonic": insn.mnemonic,
+                                    "op_str": insn.op_str,
+                                }
+                            )
+                            if len(entry_lines) >= max_entry_insns:
+                                break
+                    except Exception:
+                        pass
             except Exception:
                 pass
         out["entry_disassembly"] = entry_lines
@@ -271,6 +305,7 @@ def _run_mandiant_capa(file_path: Path) -> tuple[list[Finding], dict[str, Any]]:
     try:
         import capa.capabilities.common
         import capa.loader
+        import capa.main
         import capa.rules
         import capa.version
     except ImportError:
@@ -300,15 +335,37 @@ def _run_mandiant_capa(file_path: Path) -> tuple[list[Finding], dict[str, Any]]:
         ruleset = capa.rules.get_rules(rule_dirs, cache_dir=CAPA_CACHE_DIR, enable_cache=True)
         out["rules_loaded"] = len(ruleset.rules)
 
-        extractor = capa.loader.get_extractor(
-            file_path,
-            capa.loader.FORMAT_AUTO,
-            capa.loader.OS_AUTO,
-            capa.loader.BACKEND_AUTO,
-            [],
-            should_save_workspace=False,
-            disable_progress=True,
-        )
+        # flare-capa 9/10 requires resolving the concrete format & backend explicitly
+        auto_fmt = capa.main.get_auto_format(file_path)
+        if auto_fmt == capa.loader.FORMAT_DOTNET:
+            backend = capa.loader.BACKEND_DOTNET
+        else:
+            backend = capa.loader.BACKEND_VIV
+
+        try:
+            extractor = capa.loader.get_extractor(
+                file_path,
+                auto_fmt,
+                capa.loader.OS_AUTO,
+                backend,
+                [],
+                should_save_workspace=False,
+                disable_progress=True,
+            )
+        except Exception:
+            # Fallback to fast pefile extractor if vivisect rejects an unusual/malformed PE
+            if auto_fmt == capa.loader.FORMAT_PE and hasattr(capa.loader, "BACKEND_PEFILE"):
+                extractor = capa.loader.get_extractor(
+                    file_path,
+                    auto_fmt,
+                    capa.loader.OS_AUTO,
+                    capa.loader.BACKEND_PEFILE,
+                    [],
+                    should_save_workspace=False,
+                    disable_progress=True,
+                )
+            else:
+                raise
         caps = capa.capabilities.common.find_capabilities(ruleset, extractor, disable_progress=True)
         matched_rules = caps.matches
 
@@ -353,13 +410,50 @@ def _run_mandiant_capa(file_path: Path) -> tuple[list[Finding], dict[str, Any]]:
             }
             cap_list.append(cap_entry)
 
-            # Promote security-relevant capa capabilities into AegisScan Findings
+            # Promote security-relevant capa capabilities into AegiScan Findings with calibrated severity
             is_notable = bool(mitre_ids) or any(ns.startswith(p) for p in high_signal_namespaces)
             if is_notable and len(findings) < 15:
+                ns_low = ns.lower()
+                name_low = rule_name.lower()
                 is_high = any(
-                    k in ns.lower() or k in rule_name.lower()
-                    for k in ("inject", "hollow", "keylog", "ransom", "credential", "bypass", "rwx")
+                    k in ns_low or k in name_low
+                    for k in (
+                        "inject",
+                        "hollow",
+                        "keylog",
+                        "ransom",
+                        "credential",
+                        "lsass",
+                        "bypass",
+                        "rwx",
+                        "shellcode",
+                        "c2/",
+                    )
                 )
+                is_medium = not is_high and (
+                    ns_low.startswith(
+                        (
+                            "persistence",
+                            "defense-evasion",
+                            "impact",
+                            "collection/screenshot",
+                            "collection/clipboard",
+                            "communication/http",
+                            "communication/c2",
+                        )
+                    )
+                    or ("anti-analysis" in ns_low and "gettickcount" not in name_low)
+                )
+                if is_high:
+                    sev, delta = RiskLevel.HIGH, 35
+                elif is_medium:
+                    sev, delta = RiskLevel.MEDIUM, 18
+                else:
+                    # Routine OS/runtime capabilities (e.g. check OS version, query registry/env,
+                    # link function at runtime) are logged transparently as INFO so legitimate
+                    # signed binaries aren't over-penalized while analysts still see full context.
+                    sev, delta = RiskLevel.INFO, 2
+
                 findings.append(
                     Finding(
                         rule_id=f"CAPA_{rule_name.upper().replace(' ', '_').replace('-', '_')[:48]}",
@@ -370,8 +464,8 @@ def _run_mandiant_capa(file_path: Path) -> tuple[list[Finding], dict[str, Any]]:
                             f"Function/control-flow static capability detected in namespace '{ns or 'general'}' "
                             f"({len(matches)} code location(s))."
                         ),
-                        severity=RiskLevel.HIGH if is_high else RiskLevel.MEDIUM,
-                        score_delta=35 if is_high else 18,
+                        severity=sev,
+                        score_delta=delta,
                         mitre_attack=mitre_ids,
                         evidence={
                             "namespace": ns,

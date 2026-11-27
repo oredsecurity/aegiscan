@@ -413,7 +413,7 @@ export default function App() {
                     <div className="rounded-2xl border border-dashed border-slate-800 p-6 text-center space-y-3">
                       <FileSearch className="w-8 h-8 text-slate-600 mx-auto" />
                       <p className="text-xs text-slate-400">
-                        No scans yet. Start a read-only scan across any folder or 200 GB+ archive.
+                        No scans yet. Start a read-only scan across any folder or large archive.
                       </p>
                       <button
                         onClick={() => setModalOpen(true)}
@@ -443,7 +443,7 @@ export default function App() {
                       <p className="text-sm text-slate-400 max-w-xl mx-auto leading-relaxed">
                         Multi-engine static malware triage, logistic PE anomaly scoring,
                         Mandiant <code className="text-[#00E5FF]">capa</code>, optional Unicorn CPU emulation,
-                        and read-only folder monitoring — built to audit 200 GB+ directories locally.
+                        and read-only folder monitoring — built to audit large directory trees locally.
                       </p>
                     </div>
                     <div className="flex flex-wrap justify-center gap-3">

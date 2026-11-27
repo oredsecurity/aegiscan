@@ -1,6 +1,6 @@
 # AegiScan Security & Trust Policy
 
-**AegiScan by ORED Security** (ORED Labs OÜ) is engineered for defensive static analysis, isolated emulation, and high-volume malware triage across untrusted directory trees (including 200 GB+ archives, backups, and incident-response collections).
+**AegiScan by ORED Security** (ORED Labs OÜ) is engineered for defensive static analysis, isolated emulation, and high-volume malware triage across untrusted directory trees (including multi-hundred-GB archives, backups, and incident-response collections).
 
 ## Core Safety Invariants
 

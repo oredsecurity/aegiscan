@@ -87,7 +87,7 @@ export const NewScanModal: React.FC<Props> = ({ open, status, onClose, onStarted
           <div>
             <h2 className="text-lg font-bold text-white">New Read-Only Folder Scan</h2>
             <p className="text-xs text-slate-400">
-              AegiScan by ORED Security &bull; 200 GB+ scale &bull; Zero execution &bull; Offline by default
+              AegiScan by ORED Security &bull; Large-scale triage &bull; Zero execution &bull; Offline by default
             </p>
           </div>
           <button
@@ -115,7 +115,7 @@ export const NewScanModal: React.FC<Props> = ({ open, status, onClose, onStarted
                 type="text"
                 value={targetPath}
                 onChange={(e) => setTargetPath(e.target.value)}
-                placeholder="e.g. D:\Archive_200GB or C:\Users\Downloads"
+                placeholder="e.g. D:\LargeArchive or C:\Users\YourUser\Downloads"
                 className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm font-mono text-slate-100 placeholder-slate-500 focus:border-cyan-500 focus:outline-none"
               />
               <button
@@ -199,7 +199,7 @@ export const NewScanModal: React.FC<Props> = ({ open, status, onClose, onStarted
                     }`}
                   >
                     <div className="text-xs font-semibold text-white">
-                      {p === 'fast_triage' ? 'Fast Triage (200GB+)' : p === 'balanced' ? 'Balanced' : 'Forensic Full'}
+                      {p === 'fast_triage' ? 'Fast Triage (Large Dirs)' : p === 'balanced' ? 'Balanced' : 'Forensic Full'}
                     </div>
                     <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
                       {meta?.description ||

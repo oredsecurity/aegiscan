@@ -64,7 +64,7 @@ def scan(
     export_json_path: Optional[Path] = typer.Option(None, "--export-json", help="Write JSON audit report to path."),
     db_path: Path = typer.Option(DEFAULT_DB_PATH, "--db", help="SQLite database path."),
 ) -> None:
-    """Scan a directory tree (optimized for 200 GB+ folders) and display flagged threats."""
+    """Scan a directory tree (optimized for large multi-GB folders) and display flagged threats."""
     if not target.exists():
         console.print(f"[bold red]Error:[/bold red] Path does not exist: {target}")
         raise typer.Exit(code=1)

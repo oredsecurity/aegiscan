@@ -36,7 +36,7 @@ class ProfileLimits:
 
 PROFILES: dict[ScanProfile, ProfileLimits] = {
     ScanProfile.FAST_TRIAGE: ProfileLimits(
-        name="Fast Triage (200 GB+ Recommended)",
+        name="Fast Triage (Large Directories)",
         description=(
             "Inspects magic bytes on every file; performs full hashing, YARA-X, and deep "
             "static analysis on all executables, scripts, documents, shortcuts, archives, "

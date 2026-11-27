@@ -94,7 +94,7 @@ export const AboutOredView: React.FC<Props> = ({ status }) => {
             <p className="text-sm text-slate-300 leading-relaxed">
               An auditable, zero-execution static malware triage, logistic PE scoring,
               optional CPU emulation, and read-only folder monitoring workbench engineered for
-              large directory audits (200 GB+) and incident response.
+              large-scale directory audits and incident response.
             </p>
           </div>
 

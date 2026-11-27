@@ -168,9 +168,10 @@ def test_capstone_disassembly_and_mandiant_capa(tmp_path: Path) -> None:
     assert "DISASM_PEB_WALK" in ids
     assert "DISASM_RWX_EXECUTABLE_CODE" in ids
 
-    # Also verify Mandiant capa loads rules & runs cleanly on a real binary
+    # Also verify Mandiant capa loads rules & runs cleanly without backend errors
     assert deep["capa"]["available"] is True
     assert deep["capa"]["rules_loaded"] >= 5
+    assert "error" not in deep["capa"]
 
 
 def test_rules_manager_validation_custom_and_zip_import(tmp_path: Path) -> None:

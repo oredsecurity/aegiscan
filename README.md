@@ -5,7 +5,7 @@
 <h1 align="center">AegiScan by ORED Security</h1>
 
 <p align="center">
-  <strong>Local-first, read-only static malware triage, disassembly, CPU emulation &amp; real-time folder monitoring built for 200 GB+ directories.</strong>
+  <strong>Local-first, read-only static malware triage, disassembly, CPU emulation &amp; real-time folder monitoring built for large-scale directories.</strong>
 </p>
 
 <p align="center">
@@ -20,15 +20,25 @@
 
 ## Why AegiScan?
 
-Traditional antivirus tools are black boxes that quietly delete files or return cryptic labels, while DFIR static analysis tools (`YARA`, `capa`, `pefile`, `oletools`, `Capstone`, `Unicorn`) are scattered across separate CLIs that struggle to triage a **200 GB+ mixed directory** cleanly.
+Traditional antivirus tools are black boxes that quietly delete files or return cryptic labels, while DFIR static analysis tools (`YARA`, `capa`, `pefile`, `oletools`, `Capstone`, `Unicorn`) are scattered across separate CLIs that struggle to triage **large mixed directories (hundreds of gigabytes)** cleanly.
 
 **AegiScan** unifies industry-standard static analysis engines behind a fast, multi-core, resumable pipeline, a full CLI, and a loopback-only **Local Triage Console** — strictly **read-only**, **zero host execution**, and **100% offline by default**.
 
 ---
 
+## Local Triage Console Preview
+
+### Deep Lab — Single-File Reverse-Engineering Workbench (`powershell.exe`)
+![Deep Lab Overview — Signed Valid, Logistic PE Attribution, and Unicorn Win32 API Trace](docs/screenshots/deeplab-overview.png)
+
+### Capstone x86-64 Entry-Point Disassembly & Mandiant FLARE `capa`
+![Capstone x86-64 Disassembly and Mandiant FLARE capa Capabilities](docs/screenshots/deeplab-disasm-capa.png)
+
+---
+
 ## Core Capabilities
 
-- **Engineered for 200 GB+ Scale:** Multi-stage smart triage funnel (`fast_triage`, `balanced`, `forensic`), magic-byte routing, multi-core worker pool, bounded streaming I/O, SQLite WAL persistence, live pause/resume/cancel, and incremental rescan caching (`mtime + size + ruleset SHA-256`).
+- **Engineered for Large-Scale Directory Audits:** Multi-stage smart triage funnel (`fast_triage`, `balanced`, `forensic`), magic-byte routing, multi-core worker pool, bounded streaming I/O, SQLite WAL persistence, live pause/resume/cancel, and incremental rescan caching (`mtime + size + ruleset SHA-256`). *(Benchmarked on a 224 GB mixed directory in ~8 minutes at ~466 MB/s in `fast_triage` mode.)*
 - **VirusTotal YARA-X (Rust Core):** Ships with **37 curated MITRE ATT&CK–mapped YARA rules** + a built-in Ruleset Manager supporting custom rule authoring/live compilation, local `.yar`/`.zip` pack import, and explicit one-click opt-in sync of **YARA-Forge Core**.
 - **Deep Static Analyzers (Zero Execution):**
   - **Windows PE & Native OS Trust:** Section Shannon entropy, RWX detection, TLS callbacks, overlays, Mandiant `imphash`, `/Brepro` deterministic build detection, Xbox Code Catalog recognition, MITRE-mapped Win32 API capability clusters, and offline native Windows **`WinVerifyTrust`** verification (both embedded Authenticode **and** Windows System Catalog `.cat` trust).
@@ -79,7 +89,7 @@ pnpm --dir frontend run build
 
 ### 3. Headless CLI Usage
 ```powershell
-# Audit a 200 GB+ directory in Fast Triage mode and export SARIF + offline HTML
+# Audit a large directory tree in Fast Triage mode and export SARIF + offline HTML
 aegiscan scan "D:\LargeArchive" --profile fast_triage --export-sarif audit.sarif --export-html audit.html
 
 # Deep static inspection of a single file
