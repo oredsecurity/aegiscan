@@ -29,7 +29,7 @@ import { FileInspectorDrawer } from './components/FileInspectorDrawer'
 import { LiveGuardView } from './components/LiveGuardView'
 import { NewScanModal } from './components/NewScanModal'
 import { RulesAndTrustView } from './components/RulesAndTrustView'
-import type { FileResultRow, LiveProgress, MLReport, RiskLevel, ScanRecord, SystemStatus } from './types'
+import type { FileResultRow, LiveProgress, MLReport, RiskLevel, ScanIOCSummary, ScanRecord, SystemStatus } from './types'
 
 type NavTab = 'console' | 'guard' | 'lab' | 'rules' | 'allowlist' | 'about'
 
@@ -59,6 +59,8 @@ export default function App() {
   const [categoryFilter, setCategoryFilter] = useState<string>('')
   const [offset, setOffset] = useState(0)
   const [inspectFileId, setInspectFileId] = useState<number | null>(null)
+  const [iocSummary, setIocSummary] = useState<ScanIOCSummary | null>(null)
+  const [showIocDrawer, setShowIocDrawer] = useState(false)
 
   const refreshSystemAndScans = useCallback(async () => {
     try {
@@ -106,6 +108,15 @@ export default function App() {
   useEffect(() => {
     refreshFiles()
   }, [refreshFiles])
+
+  useEffect(() => {
+    if (!selectedScanId) {
+      setIocSummary(null)
+      setShowIocDrawer(false)
+      return
+    }
+    api.getScanIocs(selectedScanId).then(setIocSummary).catch(() => setIocSummary(null))
+  }, [selectedScanId, selectedScan?.status, selectedScan?.files_scanned])
 
   // Subscribe to SSE stream when selected scan is running/paused
   useEffect(() => {
@@ -507,6 +518,17 @@ export default function App() {
                               <Square className="w-3.5 h-3.5" /> Stop
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setShowIocDrawer((v) => !v)}
+                            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${
+                              showIocDrawer
+                                ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                                : 'border-slate-700/90 bg-slate-900/90 text-slate-200 hover:border-[#00E5FF]/60 hover:text-white'
+                            }`}
+                          >
+                            IOCs ({iocSummary?.total_unique ?? 0})
+                          </button>
                           {(['sarif', 'html', 'json', 'csv'] as const).map((fmt) => (
                             <a
                               key={fmt}
@@ -622,6 +644,66 @@ export default function App() {
                         </div>
                       )}
                     </div>
+
+                    {/* Collapsible Clean-Scan Observed Domains & IOCs Inventory */}
+                    {showIocDrawer && iocSummary && (
+                      <div className="rounded-2xl surface-card p-5 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-xs font-semibold uppercase tracking-wider text-white">
+                            Observed Domains &amp; IOCs Inventory ({iocSummary.total_unique} unique, auto-defanged)
+                          </h3>
+                          <button
+                            type="button"
+                            onClick={() => setShowIocDrawer(false)}
+                            className="text-xs text-slate-400 hover:text-white"
+                          >
+                            Close
+                          </button>
+                        </div>
+                        {iocSummary.total_unique === 0 ? (
+                          <p className="text-xs text-slate-400">
+                            No external URLs, public IPs, or IOCs observed across scanned files.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                            {(
+                              [
+                                ['code_and_binaries', 'Code, Scripts & Binaries'],
+                                ['manifests_and_lockfiles', 'Manifests & Lockfiles'],
+                                ['documentation', 'Documentation'],
+                                ['other', 'Other'],
+                              ] as const
+                            ).map(([key, title]) => {
+                              const items = iocSummary.buckets[key] || []
+                              if (items.length === 0) return null
+                              return (
+                                <div
+                                  key={key}
+                                  className="rounded-xl border border-slate-800 bg-[#070b14] p-3.5 space-y-2"
+                                >
+                                  <div className="flex items-center justify-between text-[11px]">
+                                    <span className="font-semibold text-[#00E5FF]">{title}</span>
+                                    <span className="font-mono text-slate-400">{items.length} unique</span>
+                                  </div>
+                                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-800/70">
+                                    {items.slice(0, 30).map((it, idx) => (
+                                      <div key={idx} className="py-1.5 flex items-center justify-between gap-2 text-[11px]">
+                                        <code className="font-mono text-amber-200 truncate" title={it.value_defanged}>
+                                          {it.value_defanged}
+                                        </code>
+                                        <span className="text-slate-500 font-mono shrink-0">
+                                          &times;{it.occurrences} &bull; {it.files[0] || ''}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* Filter Bar + Findings Table */}
                     <div className="rounded-2xl surface-card overflow-hidden">

@@ -57,6 +57,7 @@ def scan(
     virustotal: bool = typer.Option(False, "--virustotal", help="Opt-in hash-only SHA-256 lookup against VirusTotal (uses VT_API_KEY)."),
     no_incremental: bool = typer.Option(False, "--no-incremental", help="Disable incremental cache and re-scan every file."),
     no_archives: bool = typer.Option(False, "--no-archives", help="Skip in-memory archive inspection."),
+    audit_git: bool = typer.Option(False, "--audit-git", help="Even when .git is excluded, inspect .git/config and active .git/hooks/* (skips .git/objects)."),
     exclude: list[str] = typer.Option([], "--exclude", "-x", help="Glob patterns to exclude (repeatable)."),
     min_score: int = typer.Option(15, "--min-score", help="Minimum score to display in CLI summary table."),
     export_sarif_path: Optional[Path] = typer.Option(None, "--export-sarif", help="Write SARIF 2.1.0 report to path."),
@@ -81,6 +82,7 @@ def scan(
         enable_virustotal=virustotal,
         incremental=not no_incremental,
         scan_archives=not no_archives,
+        audit_git_metadata=audit_git,
         exclude_patterns=exclude,
     )
 

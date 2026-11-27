@@ -5,6 +5,7 @@ import type {
   GuardStatus,
   HostAuditReport,
   RulesResponse,
+  ScanIOCSummary,
   ScanRecord,
   StartScanPayload,
   SystemStatus,
@@ -35,6 +36,7 @@ export const api = {
     req<BrowseResponse>(`/api/fs/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`),
   listScans: () => req<ScanRecord[]>('/api/scans?limit=50'),
   getScan: (scanId: string) => req<ScanRecord>(`/api/scans/${encodeURIComponent(scanId)}`),
+  getScanIocs: (scanId: string) => req<ScanIOCSummary>(`/api/scans/${encodeURIComponent(scanId)}/iocs`),
   startScan: (payload: StartScanPayload) =>
     req<ScanRecord>('/api/scans', { method: 'POST', body: JSON.stringify(payload) }),
   pauseScan: (scanId: string) =>

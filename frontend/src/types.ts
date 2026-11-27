@@ -224,7 +224,27 @@ export interface StartScanPayload {
   scan_archives: boolean
   extract_iocs: boolean
   verify_signatures: boolean
+  audit_git_metadata: boolean
   exclude_patterns: string[]
+}
+
+export interface ScanIOCSummaryItem {
+  ioc_type: string
+  value_defanged: string
+  context: string
+  occurrences: number
+  files: string[]
+}
+
+export interface ScanIOCSummary {
+  total_unique: number
+  total_occurrences: number
+  buckets: {
+    code_and_binaries: ScanIOCSummaryItem[]
+    manifests_and_lockfiles: ScanIOCSummaryItem[]
+    documentation: ScanIOCSummaryItem[]
+    other: ScanIOCSummaryItem[]
+  }
 }
 
 export interface GuardEvent {

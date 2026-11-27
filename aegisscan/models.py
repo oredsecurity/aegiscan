@@ -114,6 +114,7 @@ class ScanConfig(BaseModel):
     scan_archives: bool = True
     extract_iocs: bool = True
     verify_signatures: bool = True
+    audit_git_metadata: bool = False
     exclude_patterns: list[str] = Field(default_factory=list)
 
 

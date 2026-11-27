@@ -44,7 +44,7 @@ Traditional antivirus tools are black boxes that quietly delete files or return 
   - **Windows PE & Native OS Trust:** Section Shannon entropy, RWX detection, TLS callbacks, overlays, Mandiant `imphash`, `/Brepro` deterministic build detection, Xbox Code Catalog recognition, MITRE-mapped Win32 API capability clusters, and offline native Windows **`WinVerifyTrust`** verification (both embedded Authenticode **and** Windows System Catalog `.cat` trust).
   - **Transparent Logistic PE Anomaly Scorer:** `<1 ms` per binary deterministic logistic regression model over 18 EMBER-inspired structural PE features, producing a calibrated anomaly score (`0–100%`) with exact **per-feature log-odds attributions** — zero black-box scoring.
   - **`.NET` CLR Metadata (`dnfile`):** Parses ECMA-335 `TypeRef`, `MemberRef`, `ImplMap` unmanaged P/Invokes, obfuscators (ConfuserEx, SmartAssembly, .NET Reactor, Costura.Fody), and `#US` UTF-16LE user strings.
-  - **Python / JS AST & Supply-Chain Auditing:** Passive Python AST parsing with constant-folding (`"o"+"s"`, `"".join(...)`, `chr(...)`, `[::-1]`) to catch obfuscated `eval`/`exec`/`__import__`, `ctypes` shellcode, reverse shells, malicious `setup.py` / `package.json` lifecycle hooks, and `.csproj` build droppers.
+  - **Source-Repo & Supply-Chain Auditing:** Passive Python AST with constant-folding (`"o"+"s"`, `"".join(...)`, `chr(...)`, `[::-1]`), JS structural obfuscation, `setup.py` / `package.json` / `.csproj` / `.cargo/config.toml` / `build.rs` / GitHub Actions workflow auditing, **Trojan Source (CVE-2021-42574)** BiDi & Unicode Tag smuggling detection, unexpected NUL-byte checks in source files, optional clickable **Targeted `.git` Config & Hooks Audit** (`--audit-git`, skipping `.git/objects/`), and forensic-mode `INFO` capability tagging.
   - **Documents, Shortcuts & Archives:** Office VBA macro extraction (`oletools`), OOXML external template injection, raw PDF `/JavaScript`/`/OpenAction`/`/Launch`/hex-obfuscated keywords, binary MS-SHLLINK (`.lnk`) command-line parsing, and in-memory ZIP/JAR/TAR inspection with zip-bomb and ZipSlip defenses.
   - **Masquerading & Spoofing:** Magic-byte vs. extension mismatch, double extensions (`invoice.pdf.exe`), and Unicode Right-to-Left Override (`U+202E`) filename detection.
 - **Deep Lab — Disassembly, Mandiant `capa` & Optional CPU Emulation:**
@@ -54,7 +54,7 @@ Traditional antivirus tools are black boxes that quietly delete files or return 
   - Rust-backed `watchfiles` real-time folder watchdog for newly dropped/downloaded files.
   - One-click read-only Windows Startup persistence (HKCU/HKLM `Run`/`RunOnce` + Startup folders) and active running process Authenticode audit.
 - **Forensic Reporting & Optional Cross-Checks:**
-  - Exports **OASIS SARIF 2.1.0**, **JSON** (with chain-of-custody manifest & ruleset SHA-256), **CSV**, and zero-CDN standalone offline **HTML** reports, with all extracted IOCs automatically defanged (`hxxps://`, `[.]`).
+  - Exports **OASIS SARIF 2.1.0**, **JSON** (with chain-of-custody manifest, ruleset SHA-256 & clean-run `ioc_summary`), **CSV**, and zero-CDN standalone offline **HTML** reports — including a grouped **Observed Domains & IOCs Inventory** (Code/Binaries, Manifests/Lockfiles, Docs) with all IOCs automatically defanged (`hxxps://`, `[.]`).
   - Strictly opt-in **Read-Only Windows Defender Bridge** (`MpCmdRun.exe -DisableRemediation`) and hash-only **VirusTotal v3 / MalwareBazaar** lookups (files never leave disk).
 
 ---

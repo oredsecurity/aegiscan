@@ -451,6 +451,69 @@ class ScanDatabase:
         )
         return items
 
+    def get_scan_ioc_summary(self, scan_id: str, max_per_bucket: int = 100) -> dict[str, Any]:
+        """Aggregate deduplicated defanged IOCs across ALL scanned files (including clean files)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT i.ioc_type, i.value_defanged, i.context, fr.file_name, fr.file_path
+                    FROM iocs i
+                    JOIN file_results fr ON fr.id = i.file_result_id
+                    WHERE i.scan_id = ?
+                    ORDER BY i.id ASC
+                    """,
+                    (scan_id,),
+                ).fetchall()
+            finally:
+                conn.close()
+
+        buckets: dict[str, dict[tuple[str, str], dict[str, Any]]] = {
+            "code_and_binaries": {},
+            "manifests_and_lockfiles": {},
+            "documentation": {},
+            "other": {},
+        }
+        total_occurrences = 0
+        for r in rows:
+            total_occurrences += 1
+            ctx = str(r["context"] or "")
+            if ctx in buckets:
+                bucket_name = ctx
+            elif ctx in ("exfiltration_webhook", "embedded_url", "embedded_ipv4", "registry_reference", "ethereum_address", "bitcoin_address"):
+                bucket_name = "code_and_binaries"
+            else:
+                bucket_name = "other"
+
+            key = (r["ioc_type"], r["value_defanged"])
+            bmap = buckets[bucket_name]
+            if key not in bmap:
+                bmap[key] = {
+                    "ioc_type": r["ioc_type"],
+                    "value_defanged": r["value_defanged"],
+                    "context": ctx,
+                    "occurrences": 0,
+                    "files": [],
+                }
+            entry = bmap[key]
+            entry["occurrences"] += 1
+            if r["file_name"] not in entry["files"] and len(entry["files"]) < 5:
+                entry["files"].append(r["file_name"])
+
+        out_buckets: dict[str, list[dict[str, Any]]] = {}
+        total_unique = 0
+        for bname, bmap in buckets.items():
+            items = sorted(bmap.values(), key=lambda x: (-x["occurrences"], x["value_defanged"]))
+            total_unique += len(items)
+            out_buckets[bname] = items[:max_per_bucket]
+
+        return {
+            "total_unique": total_unique,
+            "total_occurrences": total_occurrences,
+            "buckets": out_buckets,
+        }
+
     def append_findings_to_file_result(
         self, file_result_id: int, new_findings: list[Finding], new_score: int, new_level: RiskLevel, new_verdict: str
     ) -> None:

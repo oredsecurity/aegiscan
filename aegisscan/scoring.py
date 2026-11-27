@@ -31,6 +31,10 @@ CATEGORY_CAPS: dict[str, int] = {
     "entropy": 20,
     "ioc": 20,
     "authenticode": 35,
+    "git_supply_chain": 90,
+    "source_supply_chain": 85,
+    "source_hygiene": 80,
+    "forensic_capability": 10,
 }
 
 

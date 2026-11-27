@@ -664,6 +664,12 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
 
     # ── Reports Export ─────────────────────────────────────────────────────
 
+    @application.get("/api/scans/{scan_id}/iocs")
+    def get_scan_iocs(scan_id: str) -> dict[str, Any]:
+        if not db.get_scan(scan_id):
+            raise HTTPException(status_code=404, detail="Scan not found")
+        return db.get_scan_ioc_summary(scan_id)
+
     @application.get("/api/scans/{scan_id}/export/{fmt}")
     def export_report(scan_id: str, fmt: str, min_score: int = Query(1, ge=0, le=100)) -> Any:
         fmt_low = fmt.lower()

@@ -26,6 +26,15 @@ from .analyzers.dotnet_analyzer import analyze_dotnet
 from .analyzers.elf_macho_analyzer import analyze_elf_or_macho
 from .analyzers.ml_classifier import classify_pe_ml
 from .analyzers.pe_analyzer import analyze_pe
+from .analyzers.repo_supply_chain import (
+    SOURCE_AND_TEXT_EXTENSIONS,
+    analyze_forensic_capabilities,
+    analyze_repo_build_and_ci,
+    analyze_source_hygiene,
+    audit_git_metadata_file,
+    classify_ioc_bucket,
+    is_git_metadata_path,
+)
 from .analyzers.script_analyzer import analyze_script
 from .analyzers.strings_ioc import extract_iocs_from_bytes
 from .analyzers.threat_intel import check_local_blocklist, lookup_malwarebazaar_hash, lookup_virustotal_hash
@@ -332,11 +341,49 @@ def analyze_single_file(
         findings.extend(arch_findings)
         metadata["archive"] = arch_meta
 
-    # Stage 6: IOC Extraction (Defanged) for high-signal file categories or flagged files
-    if config.extract_iocs and (
+    # Stage 5B: Source-repo hygiene (Trojan Source / NUL bytes), build/CI supply chain, targeted .git audit & forensic capabilities
+    is_git_art, git_kind = is_git_metadata_path(path)
+    is_build_named = path.name.lower() in ("makefile", "gnumakefile", "cmakelists.txt", "config", "config.toml", "build.rs")
+    needs_text_audit = is_git_art or ext in SOURCE_AND_TEXT_EXTENSIONS or is_build_named
+    if needs_text_audit or config.profile == ScanProfile.FORENSIC:
+        try:
+            text_bytes = (
+                sample_bytes
+                if len(sample_bytes) >= min(file_size, 2 * 1024 * 1024)
+                else read_bounded(path, 2 * 1024 * 1024)
+            )
+            if is_git_art:
+                g_findings, g_meta = audit_git_metadata_file(path, text_bytes, git_kind, config.profile)
+                findings.extend(g_findings)
+                if g_meta:
+                    metadata["git_audit"] = g_meta
+            if ext in SOURCE_AND_TEXT_EXTENSIONS:
+                h_findings, h_meta = analyze_source_hygiene(path, text_bytes, config.profile)
+                findings.extend(h_findings)
+                if h_meta:
+                    metadata["source_hygiene"] = h_meta
+            if is_build_named or (".github" in [p.lower() for p in path.parts] and ext in (".yml", ".yaml")):
+                b_findings, b_meta = analyze_repo_build_and_ci(path, text_bytes, config.profile)
+                findings.extend(b_findings)
+                if b_meta:
+                    metadata["build_ci"] = b_meta
+            if config.profile == ScanProfile.FORENSIC:
+                fc_findings, fc_meta = analyze_forensic_capabilities(
+                    path, text_bytes, magic.category, file_size, config.profile, magic_type=magic.magic_type
+                )
+                findings.extend(fc_findings)
+                if fc_meta:
+                    metadata["forensic_audit"] = fc_meta
+        except OSError:
+            pass
+
+    # Stage 6: IOC Extraction (Defanged) for high-signal file categories, flagged files, or forensic/balanced source files
+    should_extract_iocs = config.extract_iocs and (
         magic.category in (FileCategory.EXECUTABLE, FileCategory.SCRIPT, FileCategory.SHORTCUT, FileCategory.DOCUMENT)
         or len(findings) > 0
-    ):
+        or (config.profile in (ScanProfile.FORENSIC, ScanProfile.BALANCED) and ext in SOURCE_AND_TEXT_EXTENSIONS)
+    )
+    if should_extract_iocs:
         try:
             ioc_bytes = (
                 sample_bytes
@@ -345,7 +392,8 @@ def analyze_single_file(
             )
             if extra_ioc_bytes:
                 ioc_bytes = ioc_bytes + b"\n" + extra_ioc_bytes
-            iocs = extract_iocs_from_bytes(ioc_bytes)
+            ioc_bucket = classify_ioc_bucket(path, magic.category)
+            iocs = extract_iocs_from_bytes(ioc_bytes, url_context=ioc_bucket)
         except OSError:
             iocs = []
 
@@ -420,7 +468,37 @@ def _worker_analyze_batch(paths: list[str]) -> list[dict[str, Any]]:
     return out
 
 
-def iter_safe_files(root: Path, exclude_patterns: list[str]) -> Any:
+def _iter_targeted_git_metadata(git_dir: Path) -> Any:
+    """Safely yield ONLY .git/config and active non-.sample files in .git/hooks/ (skips .git/objects)."""
+    cfg_file = git_dir / "config"
+    try:
+        if cfg_file.is_file() and is_regular_safe_file(cfg_file):
+            st = os.lstat(cfg_file)
+            yield str(cfg_file), st.st_size, st.st_mtime_ns
+    except OSError:
+        pass
+
+    hooks_dir = git_dir / "hooks"
+    try:
+        if hooks_dir.is_dir() and not is_reparse_or_symlink(hooks_dir):
+            with os.scandir(hooks_dir) as hit:
+                for he in hit:
+                    if he.name.lower().endswith(".sample"):
+                        continue
+                    hp = Path(he.path)
+                    try:
+                        if he.is_symlink() or is_reparse_or_symlink(hp):
+                            continue
+                        if he.is_file(follow_symlinks=False):
+                            st = he.stat(follow_symlinks=False)
+                            yield he.path, st.st_size, st.st_mtime_ns
+                    except OSError:
+                        continue
+    except OSError:
+        pass
+
+
+def iter_safe_files(root: Path, exclude_patterns: list[str], audit_git_metadata: bool = False) -> Any:
     """Iterative, symlink-safe directory walker yielding (file_path_str, file_size, mtime_ns)."""
     if root.is_file():
         if is_regular_safe_file(root):
@@ -436,10 +514,21 @@ def iter_safe_files(root: Path, exclude_patterns: list[str]) -> Any:
                 for entry in it:
                     entry_path = Path(entry.path)
                     # Exclusion glob check
-                    if exclude_patterns and any(
-                        fnmatch.fnmatch(entry.name, pat) or fnmatch.fnmatch(entry.path, pat)
-                        for pat in exclude_patterns
-                    ):
+                    is_excluded = bool(
+                        exclude_patterns
+                        and any(
+                            fnmatch.fnmatch(entry.name, pat) or fnmatch.fnmatch(entry.path, pat)
+                            for pat in exclude_patterns
+                        )
+                    )
+                    if is_excluded:
+                        # Optional clickable switch: even when .git is excluded, audit ONLY .git/config & active .git/hooks/*
+                        if audit_git_metadata and entry.name.lower() == ".git":
+                            try:
+                                if not entry.is_symlink() and not is_reparse_or_symlink(entry_path) and entry.is_dir(follow_symlinks=False):
+                                    yield from _iter_targeted_git_metadata(entry_path)
+                            except OSError:
+                                pass
                         continue
                     try:
                         # Never follow symlinks or Windows NTFS junctions/reparse points
@@ -676,7 +765,9 @@ class ScanOrchestrator:
             cached_batch: list[FileScanResult] = []
             target = Path(config.target_path)
 
-            for f_path, f_size, f_mtime in iter_safe_files(target, config.exclude_patterns):
+            for f_path, f_size, f_mtime in iter_safe_files(
+                target, config.exclude_patterns, audit_git_metadata=config.audit_git_metadata
+            ):
                 if state.cancel_event.is_set():
                     break
                 state.stats["total_files_discovered"] += 1

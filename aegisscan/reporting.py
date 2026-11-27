@@ -137,6 +137,7 @@ def export_json(db: ScanDatabase, scan_id: str, min_score: int = 1) -> dict[str,
             "iocs_defanged": True,
         },
         "summary": scan.model_dump(mode="json"),
+        "ioc_summary": db.get_scan_ioc_summary(scan_id),
         "flagged_files": flagged,
     }
 
@@ -243,6 +244,29 @@ def export_html(db: ScanDatabase, scan_id: str, min_score: int = 1) -> str:
             """
         )
 
+    ioc_summary = db.get_scan_ioc_summary(scan_id, max_per_bucket=60)
+    ioc_sections_html: list[str] = []
+    bucket_labels = {
+        "code_and_binaries": "Code, Scripts &amp; Binaries",
+        "manifests_and_lockfiles": "Manifests &amp; Lockfiles",
+        "documentation": "Documentation",
+        "other": "Other Artifacts",
+    }
+    for bkey, blabel in bucket_labels.items():
+        bitems = ioc_summary["buckets"].get(bkey, [])
+        if not bitems:
+            continue
+        li = "".join(
+            f"<li><code>[{_esc(it['ioc_type'])}]</code> <code>{_esc(it['value_defanged'])}</code> "
+            f"<span class='meta'>({it['occurrences']}&times; &bull; {_esc(', '.join(it['files'][:3]))})</span></li>"
+            for it in bitems
+        )
+        ioc_sections_html.append(
+            f"<details class='card'><summary><span class='path'>{blabel}</span>"
+            f"<span class='meta'>{len(bitems)} unique IOC(s)</span></summary>"
+            f"<div class='body'><ul>{li}</ul></div></details>"
+        )
+
     gb_scanned = scan.bytes_scanned / (1024 ** 3)
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -301,6 +325,8 @@ def export_html(db: ScanDatabase, scan_id: str, min_score: int = 1) -> str:
   </div>
   <h2>Flagged Files ({len(flagged):,})</h2>
   {''.join(rows_html) if rows_html else '<p>No files matched the minimum risk score threshold.</p>'}
+  <h2>Observed IOCs &amp; Domains Inventory ({ioc_summary['total_unique']:,} unique, auto-defanged)</h2>
+  {''.join(ioc_sections_html) if ioc_sections_html else '<p>No external URLs, public IPs, or IOCs observed across scanned files.</p>'}
 </div>
 </body>
 </html>

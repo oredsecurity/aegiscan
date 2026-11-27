@@ -16,6 +16,7 @@ export const NewScanModal: React.FC<Props> = ({ open, status, onClose, onStarted
   const [incremental, setIncremental] = useState(true)
   const [scanArchives, setScanArchives] = useState(true)
   const [verifySigs, setVerifySigs] = useState(true)
+  const [auditGit, setAuditGit] = useState(false)
   const [enableDefender, setEnableDefender] = useState(false)
   const [enableMB, setEnableMB] = useState(false)
   const [enableVT, setEnableVT] = useState(false)
@@ -65,6 +66,7 @@ export const NewScanModal: React.FC<Props> = ({ open, status, onClose, onStarted
         scan_archives: scanArchives,
         extract_iocs: true,
         verify_signatures: verifySigs,
+        audit_git_metadata: auditGit,
         exclude_patterns: excludeText
           .split(',')
           .map((s) => s.trim())
@@ -267,6 +269,19 @@ export const NewScanModal: React.FC<Props> = ({ open, status, onClose, onStarted
               <span>
                 <strong className="block text-slate-100">Windows Defender Cross-Check</strong>
                 Read-only <code className="text-cyan-300">-DisableRemediation</code> on suspicious/PE files.
+              </span>
+            </label>
+
+            <label className="sm:col-span-2 flex items-start gap-2.5 text-xs text-slate-200 cursor-pointer pt-2 border-t border-slate-800/80">
+              <input
+                type="checkbox"
+                checked={auditGit}
+                onChange={(e) => setAuditGit(e.target.checked)}
+                className="mt-0.5 rounded border-slate-700 bg-slate-900 text-cyan-500"
+              />
+              <span>
+                <strong className="block text-slate-100">Targeted <code className="text-cyan-300">.git</code> Config &amp; Hooks Audit</strong>
+                Even when <code className="text-slate-300">.git</code> is excluded below, inspect <code className="text-cyan-300">.git/config</code> (<code className="text-slate-300">fsmonitor</code>, <code className="text-slate-300">hooksPath</code>, <code className="text-slate-300">sshCommand</code>) &amp; active hooks without scanning <code className="text-slate-300">.git/objects/</code>.
               </span>
             </label>
           </div>

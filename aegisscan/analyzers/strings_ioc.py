@@ -79,7 +79,11 @@ def _extract_utf16le_ascii_slice(data: bytes, max_out: int = 262144) -> bytes:
     return bytes(out)
 
 
-def extract_iocs_from_bytes(data: bytes, max_iocs: int = SafetyLimits.MAX_IOCS_PER_FILE) -> list[ExtractedIOC]:
+def extract_iocs_from_bytes(
+    data: bytes,
+    max_iocs: int = SafetyLimits.MAX_IOCS_PER_FILE,
+    url_context: str = "embedded_url",
+) -> list[ExtractedIOC]:
     """Extract and defang URLs, public IPs, webhooks, registry persistence keys, and wallets."""
     if not data:
         return []
@@ -112,7 +116,7 @@ def extract_iocs_from_bytes(data: bytes, max_iocs: int = SafetyLimits.MAX_IOCS_P
             continue
         if any(h in low for h in BENIGN_URL_HOSTS):
             continue
-        _add("url", defang_url(raw), "embedded_url")
+        _add("url", defang_url(raw), url_context)
         if len(iocs) >= max_iocs:
             return iocs
 
