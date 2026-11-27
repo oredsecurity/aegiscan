@@ -1,0 +1,17 @@
+rule:
+  meta:
+    name: capture screen bitmap via GDI
+    namespace: collection/screenshot
+    authors:
+      - ORED Security
+    scopes:
+      static: function
+      dynamic: thread
+    att&ck:
+      - Collection::Screen Capture [T1113]
+  features:
+    - and:
+      - api: gdi32.BitBlt
+      - or:
+        - api: user32.GetDC
+        - api: gdi32.CreateCompatibleBitmap

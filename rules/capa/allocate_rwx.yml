@@ -1,0 +1,19 @@
+rule:
+  meta:
+    name: allocate RWX memory
+    namespace: host-interaction/process/inject
+    authors:
+      - AegisScan
+    scopes:
+      static: function
+      dynamic: thread
+    att&ck:
+      - Defense Evasion::Process Injection [T1055]
+  features:
+    - and:
+      - or:
+        - api: kernel32.VirtualAlloc
+        - api: kernel32.VirtualAllocEx
+        - api: kernel32.VirtualProtect
+        - api: kernel32.VirtualProtectEx
+      - number: 0x40 = PAGE_EXECUTE_READWRITE

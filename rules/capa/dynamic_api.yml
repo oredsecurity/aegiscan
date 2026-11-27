@@ -1,0 +1,18 @@
+rule:
+  meta:
+    name: resolve Win32 APIs dynamically
+    namespace: linking/runtime-linking
+    authors:
+      - AegisScan
+    scopes:
+      static: function
+      dynamic: thread
+    att&ck:
+      - Defense Evasion::Obfuscated Files or Information::Dynamic API Resolution [T1027.007]
+  features:
+    - and:
+      - or:
+        - api: kernel32.LoadLibrary
+        - api: kernel32.LoadLibraryEx
+        - api: kernel32.GetModuleHandle
+      - api: kernel32.GetProcAddress

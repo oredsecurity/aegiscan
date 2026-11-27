@@ -1,0 +1,17 @@
+rule:
+  meta:
+    name: dump process memory via MiniDumpWriteDump
+    namespace: credential-access/lsass
+    authors:
+      - ORED Security
+    scopes:
+      static: function
+      dynamic: thread
+    att&ck:
+      - Credential Access::OS Credential Dumping::LSASS Memory [T1003.001]
+  features:
+    - and:
+      - api: dbghelp.MiniDumpWriteDump
+      - or:
+        - api: kernel32.OpenProcess
+        - string: /lsass\.exe/i

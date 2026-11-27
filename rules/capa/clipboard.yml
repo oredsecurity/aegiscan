@@ -1,0 +1,17 @@
+rule:
+  meta:
+    name: monitor or modify Windows clipboard
+    namespace: collection/clipboard
+    authors:
+      - ORED Security
+    scopes:
+      static: function
+      dynamic: thread
+    att&ck:
+      - Collection::Clipboard Data [T1115]
+  features:
+    - and:
+      - api: user32.OpenClipboard
+      - or:
+        - api: user32.GetClipboardData
+        - api: user32.SetClipboardData

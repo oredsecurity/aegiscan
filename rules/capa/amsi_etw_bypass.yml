@@ -1,0 +1,19 @@
+rule:
+  meta:
+    name: bypass AMSI or patch ETW telemetry
+    namespace: defense-evasion/bypass
+    authors:
+      - ORED Security
+    scopes:
+      static: file
+      dynamic: process
+    att&ck:
+      - Defense Evasion::Impair Defenses::Disable or Modify Tools [T1562.001]
+  features:
+    - and:
+      - or:
+        - api: kernel32.VirtualProtect
+        - api: ntdll.NtProtectVirtualMemory
+      - or:
+        - string: "AmsiScanBuffer"
+        - string: "EtwEventWrite"

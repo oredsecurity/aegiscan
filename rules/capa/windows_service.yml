@@ -1,0 +1,17 @@
+rule:
+  meta:
+    name: install or modify Windows Service
+    namespace: persistence/service
+    authors:
+      - ORED Security
+    scopes:
+      static: function
+      dynamic: thread
+    att&ck:
+      - Persistence::Create or Modify System Process::Windows Service [T1543.003]
+  features:
+    - and:
+      - api: advapi32.OpenSCManager
+      - or:
+        - api: advapi32.CreateService
+        - api: advapi32.ChangeServiceConfig

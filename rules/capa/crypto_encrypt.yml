@@ -1,0 +1,15 @@
+rule:
+  meta:
+    name: encrypt data using Windows CryptoAPI or BCrypt
+    namespace: impact/crypto
+    authors:
+      - ORED Security
+    scopes:
+      static: function
+      dynamic: thread
+    att&ck:
+      - Impact::Data Encrypted for Impact [T1486]
+  features:
+    - or:
+      - api: advapi32.CryptEncrypt
+      - api: bcrypt.BCryptEncrypt

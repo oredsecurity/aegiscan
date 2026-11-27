@@ -1,0 +1,17 @@
+rule:
+  meta:
+    name: capture keystrokes via Windows hook or polling
+    namespace: collection/keylog
+    authors:
+      - AegisScan
+    scopes:
+      static: function
+      dynamic: thread
+    att&ck:
+      - Collection::Input Capture::Keylogging [T1056.001]
+  features:
+    - or:
+      - api: user32.SetWindowsHookEx
+      - and:
+        - api: user32.GetAsyncKeyState
+        - api: user32.GetForegroundWindow

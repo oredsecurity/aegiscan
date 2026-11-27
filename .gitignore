@@ -1,0 +1,31 @@
+# Local databases, personal scan history & synced caches (NEVER commit!)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Community / synced YARA rule packs (installed locally by user)
+rules/community/
+
+# Python virtual environments & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Frontend dependencies & local builds
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# OS & editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+.env

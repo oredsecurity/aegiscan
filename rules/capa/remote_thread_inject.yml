@@ -1,0 +1,20 @@
+rule:
+  meta:
+    name: create remote thread in process
+    namespace: host-interaction/process/inject
+    authors:
+      - AegisScan
+    scopes:
+      static: function
+      dynamic: thread
+    att&ck:
+      - Defense Evasion::Process Injection [T1055]
+  features:
+    - and:
+      - or:
+        - api: kernel32.WriteProcessMemory
+        - api: ntdll.NtWriteVirtualMemory
+      - or:
+        - api: kernel32.CreateRemoteThread
+        - api: kernel32.CreateRemoteThreadEx
+        - api: ntdll.NtCreateThreadEx

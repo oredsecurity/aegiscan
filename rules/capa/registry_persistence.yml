@@ -1,0 +1,17 @@
+rule:
+  meta:
+    name: persist via Windows Registry Run key
+    namespace: persistence/registry/run
+    authors:
+      - ORED Security
+    scopes:
+      static: function
+      dynamic: thread
+    att&ck:
+      - Persistence::Boot or Logon Autostart Execution::Registry Run Keys [T1547.001]
+  features:
+    - and:
+      - or:
+        - api: advapi32.RegSetValueEx
+        - api: advapi32.RegCreateKeyEx
+      - string: /CurrentVersion\\Run/i

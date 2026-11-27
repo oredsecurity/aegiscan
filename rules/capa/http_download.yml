@@ -1,0 +1,16 @@
+rule:
+  meta:
+    name: download file via HTTP or URLMon
+    namespace: communication/http/client
+    authors:
+      - AegisScan
+    scopes:
+      static: function
+      dynamic: thread
+    att&ck:
+      - Command and Control::Ingress Tool Transfer [T1105]
+  features:
+    - or:
+      - api: urlmon.URLDownloadToFile
+      - api: wininet.InternetOpenUrl
+      - api: winhttp.WinHttpOpenRequest
