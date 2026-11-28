@@ -441,12 +441,24 @@ def ui(
     """Start the local-only (127.0.0.1) AegiScan Local Triage Console."""
     import uvicorn
 
+    from .api import app as fastapi_app
+
     url = f"http://127.0.0.1:{port}"
     console.print(f"[bold cyan]Starting AegiScan Local Triage Console at {url}[/bold cyan] (bound strictly to 127.0.0.1)")
     if not no_browser:
         webbrowser.open(url)
-    uvicorn.run("aegisscan.api:app", host="127.0.0.1", port=port, log_level="info")
+    uvicorn.run(fastapi_app, host="127.0.0.1", port=port, log_level="info")
+
+
+def main() -> None:
+    import multiprocessing
+
+    multiprocessing.freeze_support()
+    # When double-clicked as a standalone frozen Windows executable with no args, launch the Local Triage Console directly.
+    if getattr(sys, "frozen", False) and len(sys.argv) == 1:
+        sys.argv.append("ui")
+    app()
 
 
 if __name__ == "__main__":
-    app()
+    main()

@@ -3,17 +3,30 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from .models import ScanProfile
 
 PACKAGE_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = PACKAGE_DIR.parent
-DEFAULT_RULES_DIR = PROJECT_ROOT / "rules"
-DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
+if getattr(sys, "frozen", False):
+    _EXE_DIR = Path(sys.executable).resolve().parent
+    _BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", _EXE_DIR))
+    PROJECT_ROOT = _EXE_DIR
+    DEFAULT_RULES_DIR = (_EXE_DIR / "rules") if (_EXE_DIR / "rules").exists() else (_BUNDLE_DIR / "rules")
+    DEFAULT_DATA_DIR = _EXE_DIR / "data"
+    FRONTEND_DIST_DIR = (
+        (_EXE_DIR / "frontend" / "dist")
+        if (_EXE_DIR / "frontend" / "dist").exists()
+        else (_BUNDLE_DIR / "frontend" / "dist")
+    )
+else:
+    PROJECT_ROOT = PACKAGE_DIR.parent
+    DEFAULT_RULES_DIR = PROJECT_ROOT / "rules"
+    DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
+    FRONTEND_DIST_DIR = PROJECT_ROOT / "frontend" / "dist"
 DEFAULT_DB_PATH = DEFAULT_DATA_DIR / "aegisscan.db"
-FRONTEND_DIST_DIR = PROJECT_ROOT / "frontend" / "dist"
 
 
 @dataclass(frozen=True)

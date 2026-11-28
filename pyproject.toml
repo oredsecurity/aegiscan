@@ -72,8 +72,8 @@ Issues = "https://github.com/oredsecurity/aegiscan/issues"
 Security = "https://github.com/oredsecurity/aegiscan/blob/main/SECURITY.md"
 
 [project.scripts]
-aegisscan = "aegisscan.cli:app"
-aegiscan = "aegisscan.cli:app"
+aegisscan = "aegisscan.cli:main"
+aegiscan = "aegisscan.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["aegisscan"]
