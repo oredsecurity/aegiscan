@@ -569,7 +569,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         findings = list(res.findings)
         existing_ids = {f.rule_id for f in findings}
 
-        if req.run_emulation:
+        if req.run_emulation and "emulation_unpacker" not in res.metadata:
             emu = run_emulation_and_unpacking(p, yara_rules=bundle.rules)
             res.metadata["emulation_unpacker"] = {k: v for k, v in emu.items() if k != "findings"}
             for f in emu.get("findings", []):

@@ -274,6 +274,11 @@ export const DeepLabView: React.FC<Props> = ({ initialPath = '', defenderAvailab
                       </div>
                     </div>
                     <p className="text-xs text-slate-400">{f.description}</p>
+                    {f.evidence && Object.keys(f.evidence).length > 0 && (
+                      <pre className="rounded-lg bg-[#050810] border border-slate-800/80 p-2 text-[10px] font-mono text-cyan-200/90 overflow-x-auto">
+                        {JSON.stringify(f.evidence, null, 2)}
+                      </pre>
+                    )}
                   </div>
                 ))}
               </div>

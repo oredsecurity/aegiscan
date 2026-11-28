@@ -26,7 +26,7 @@ rule Aegis_PE_Process_Hollowing_APIs {
 
 rule Aegis_PE_LSASS_Credential_Dumper {
     meta:
-        description = "PE binary contains LSASS process targeting and memory dump indicators"
+        description = "PE binary contains LSASS process enumeration and memory-dump credential harvesting indicators"
         severity = "critical"
         score = 88
         mitre = "T1003.001"
@@ -37,9 +37,18 @@ rule Aegis_PE_LSASS_Credential_Dumper {
         $dump = "MiniDumpWriteDump" ascii wide
         $priv = "SeDebugPrivilege" ascii wide
         $dbghelp = "dbghelp.dll" ascii wide nocase
+        $enum1 = "CreateToolhelp32Snapshot" ascii wide
+        $enum2 = "Process32First" ascii wide
+        $pss = "PssCaptureSnapshot" ascii wide
+        $read1 = "NtReadVirtualMemory" ascii wide
+        $read2 = "ZwReadVirtualMemory" ascii wide
+        $art1 = "lsass.dmp" ascii wide nocase
+        $art2 = "sekurlsa" ascii wide nocase
+        $art3 = "comsvcs.dll" ascii wide nocase
     condition:
         uint16(0) == 0x5A4D and filesize < 25MB and
-        $lsass and $dump and ($priv or $dbghelp)
+        $lsass and $dump and ($priv or $dbghelp) and
+        (1 of ($enum1, $enum2, $pss, $read1, $read2, $art1, $art2, $art3))
 }
 
 rule Aegis_PE_Ransomware_Shadow_Inhibit {

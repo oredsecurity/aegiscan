@@ -213,6 +213,12 @@ export const FileInspectorDrawer: React.FC<Props> = ({
   const xorHits = (emuWrap?.xor_hits as Array<Record<string, string>> | undefined) || []
   const peMeta = (detail?.metadata?.pe as Record<string, unknown> | undefined) || undefined
   const peSections = (peMeta?.sections as Array<Record<string, unknown>> | undefined) || []
+  const evasionMeta = (detail?.metadata?.evasion as Record<string, unknown> | undefined) || undefined
+  const apiHashing = (evasionMeta?.api_hashing as Record<string, unknown> | undefined) || undefined
+  const syscallEv = (evasionMeta?.syscall_evasion as Record<string, unknown> | undefined) || undefined
+  const stackStrs = (evasionMeta?.stack_strings as string[] | undefined) || []
+  const xorDec = (evasionMeta?.xor_decoded as Array<Record<string, unknown>> | undefined) || []
+  const toolchain = (evasionMeta?.binary_toolchain as Record<string, unknown> | undefined) || undefined
   const dotnetMeta = (detail?.metadata?.dotnet as Record<string, unknown> | undefined) || undefined
   const deepMeta = (detail?.metadata?.deep_analysis as Record<string, unknown> | undefined) || undefined
   const deepDisasm = (deepMeta?.disassembly as Record<string, unknown> | undefined) || undefined
@@ -516,6 +522,63 @@ export const FileInspectorDrawer: React.FC<Props> = ({
                 </div>
               )}
 
+              {/* Advanced Static Evasion & De-obfuscation Intelligence */}
+              {(apiHashing ||
+                stackStrs.length > 0 ||
+                xorDec.length > 0 ||
+                Boolean(toolchain?.language) ||
+                ((syscallEv?.direct_stubs as unknown[] | undefined)?.length || 0) > 0 ||
+                ((syscallEv?.indirect_stubs as unknown[] | undefined)?.length || 0) > 0) && (
+                <div className="rounded-xl border border-orange-500/35 bg-orange-950/15 p-4 space-y-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-orange-300 flex items-center gap-2">
+                      <ShieldAlert className="w-4 h-4 text-orange-400" />
+                      Static Evasion &amp; De-obfuscation Decoder
+                    </h4>
+                    {Boolean(toolchain?.language) && (
+                      <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[10px] uppercase text-[#00E5FF]">
+                        {String(toolchain?.language)} binary
+                      </span>
+                    )}
+                  </div>
+                  {apiHashing && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] text-orange-200 font-semibold">
+                        Resolved WinAPI Hashes ({String(apiHashing.algorithm || '').toUpperCase()} &bull; {String(apiHashing.matched_count ?? 0)} APIs):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {((apiHashing.resolved_apis as Array<Record<string, string>>) || []).map((h, i) => (
+                          <span key={i} className="px-2 py-0.5 rounded bg-[#070b14] border border-orange-500/30 font-mono text-[10px] text-orange-200">
+                            {h.api} <span className="text-slate-500">({h.hash})</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {stackStrs.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-amber-200 font-semibold">Reconstructed Stack Strings ({stackStrs.length}):</div>
+                      <div className="rounded-lg bg-[#070b14] border border-slate-800 p-2 font-mono text-[11px] text-amber-200/95 break-all space-y-0.5 max-h-28 overflow-y-auto">
+                        {stackStrs.slice(0, 12).map((s, i) => (
+                          <div key={i}>{s}</div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {xorDec.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-red-200 font-semibold">XOR-Decoded Hidden Payloads:</div>
+                      {xorDec.map((x, i) => (
+                        <div key={i} className="rounded-lg bg-[#070b14] border border-red-500/30 p-2 font-mono text-[11px] text-red-200 break-all">
+                          <span className="text-[#00E5FF]">Key {String(x.xor_key)}</span>:{' '}
+                          {((x.decoded_strings as string[]) || []).slice(0, 4).join(' | ')}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Findings List */}
               <div>
                 <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3 flex items-center gap-2">
@@ -693,6 +756,9 @@ export const FileInspectorDrawer: React.FC<Props> = ({
                         <span>Subsystem: <strong className="text-white">{String(peMeta.subsystem_name)}</strong></span>
                       )}
                       <span>Imphash: <code className="text-[#00E5FF]">{String(peMeta.imphash || '-')}</code></span>
+                      {Boolean(peMeta.rich_header_hash) && (
+                        <span>RichHash: <code className="text-cyan-300">{String(peMeta.rich_header_hash)}</code></span>
+                      )}
                       <span>Imports: <strong className="text-white">{String(peMeta.imported_function_count ?? 0)}</strong></span>
                       <span>Compiled: <code className="text-slate-200">{String(peMeta.compile_timestamp || '-')}</code></span>
                     </div>

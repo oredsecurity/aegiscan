@@ -13,13 +13,14 @@ from typing import Tuple
 from .models import Finding, RiskLevel, SignatureInfo
 
 # Hard-detection categories that are NEVER dampened by digital signatures
-HARD_DETECTION_ENGINES = {"yara-x", "defender", "threat_intel", "blocklist"}
+HARD_DETECTION_ENGINES = {"yara-x", "defender", "threat_intel", "blocklist", "evasion"}
 
 # Maximum score contribution per category to avoid false-positive stacking
 CATEGORY_CAPS: dict[str, int] = {
     "signature_match": 100,  # YARA / AV / TI hash match
+    "evasion": 95,  # API hashing, direct/indirect syscall stubs, XOR/stack-string obfuscation
     "masquerading": 85,
-    "pe_capabilities": 75,
+    "pe_capabilities": 80,
     "pe_anomaly": 40,
     "elf_macho": 55,
     "script_threat": 85,

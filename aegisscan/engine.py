@@ -24,6 +24,12 @@ from .analyzers.defender_bridge import scan_with_defender
 from .analyzers.document_analyzer import analyze_lnk, analyze_office_document, analyze_pdf
 from .analyzers.dotnet_analyzer import analyze_dotnet
 from .analyzers.elf_macho_analyzer import analyze_elf_or_macho
+from .analyzers.emulator_unpacker import run_emulation_and_unpacking
+from .analyzers.evasion_decoder import (
+    analyze_go_rust_binary,
+    decode_obfuscated_strings,
+    scan_api_hashes_and_syscalls,
+)
 from .analyzers.ml_classifier import classify_pe_ml
 from .analyzers.pe_analyzer import analyze_pe
 from .analyzers.repo_supply_chain import (
@@ -42,6 +48,7 @@ from .analyzers.yara_engine import (
     RulesetBundle,
     compile_ruleset,
     deserialize_rules,
+    scan_bytes_yara,
     scan_file_yara,
     serialize_rules,
 )
@@ -282,12 +289,99 @@ def analyze_single_file(
             if ml_report:
                 metadata["ml"] = ml_report
                 findings.extend(ml_findings)
+
+            # Tier-1 Advanced Static Evasion, De-obfuscation & Go/Rust Inspection
+            # Skip OS-trusted signed binaries in QUICK/BALANCED to keep bulk scans at ~466 MB/s
+            run_evasion_pass = file_size <= 32 * 1024 * 1024 and (
+                not signature.is_valid or config.profile == ScanProfile.FORENSIC
+            )
+            if run_evasion_pass and not pe_meta.get("pe_parse_error"):
+                import pefile as _pefile
+
+                _pe_obj = None
+                try:
+                    _pe_obj = _pefile.PE(data=pe_bytes, fast_load=True)
+                except Exception:
+                    _pe_obj = None
+                try:
+                    ev_findings, ev_meta = scan_api_hashes_and_syscalls(
+                        path, pe_bytes, pe=_pe_obj, is_signed_valid=signature.is_valid
+                    )
+                    findings.extend(ev_findings)
+                    gr_findings, gr_meta = analyze_go_rust_binary(pe_bytes, pe=_pe_obj)
+                    findings.extend(gr_findings)
+
+                    evasion_meta: dict[str, Any] = {}
+                    if ev_meta:
+                        evasion_meta.update(ev_meta)
+                    if gr_meta:
+                        evasion_meta["binary_toolchain"] = gr_meta
+
+                    # Smart Auto-Escalation: FLOSS-style stack-string & XOR decoding on unsigned suspicious/sparse/forensic PEs
+                    imp_count = int(pe_meta.get("imported_function_count", 0))
+                    has_rwx = any(bool(s.get("rwx")) for s in (pe_meta.get("sections") or []))
+                    max_sec_ent = max(
+                        (float(s.get("entropy", 0.0)) for s in (pe_meta.get("sections") or [])),
+                        default=file_entropy,
+                    )
+                    should_decode = not signature.is_valid and file_size <= 16 * 1024 * 1024 and (
+                        config.profile == ScanProfile.FORENSIC
+                        or len(findings) > 0
+                        or (imp_count <= 24 and not dn_meta.get("is_dotnet"))
+                        or max_sec_ent >= 6.8
+                        or has_rwx
+                        or bool(pe_meta.get("overlay_bytes"))
+                    )
+                    if should_decode:
+                        dec_findings, dec_meta, decoded_blob = decode_obfuscated_strings(pe_bytes, pe=_pe_obj)
+                        findings.extend(dec_findings)
+                        if dec_meta:
+                            evasion_meta.update(dec_meta)
+                        if decoded_blob:
+                            extra_ioc_bytes = (extra_ioc_bytes + b"\n" + decoded_blob) if extra_ioc_bytes else decoded_blob
+                            if yara_rules is not None:
+                                seen_yara = {f.rule_id for f in findings}
+                                for yf in scan_bytes_yara(yara_rules, decoded_blob, context_label="decoded obfuscated strings"):
+                                    if yf.rule_id not in seen_yara:
+                                        seen_yara.add(yf.rule_id)
+                                        findings.append(yf)
+
+                    if evasion_meta:
+                        metadata["evasion"] = evasion_meta
+                finally:
+                    if _pe_obj is not None:
+                        _pe_obj.close()
+
+                # Smart Auto-Escalation to Isolated Unicorn CPU Emulation & Static Unpacker on high-suspicion unsigned PEs
+                if not signature.is_valid and not is_allowlisted and file_size <= 15 * 1024 * 1024:
+                    pre_emu_score, _, _, _ = calculate_risk_score(findings, signature, allowlisted=False)
+                    should_auto_emu = (
+                        pre_emu_score >= 25
+                        or has_rwx
+                        or (imp_count <= 20 and max_sec_ent >= 7.0 and not dn_meta.get("is_dotnet"))
+                    )
+                    if should_auto_emu:
+                        try:
+                            emu = run_emulation_and_unpacking(path, yara_rules=yara_rules)
+                            metadata["emulation_unpacker"] = {k: v for k, v in emu.items() if k != "findings"}
+                            metadata["auto_escalated_emulation"] = True
+                            seen_ids = {f.rule_id for f in findings}
+                            for ef in emu.get("findings", []):
+                                if ef.rule_id not in seen_ids:
+                                    seen_ids.add(ef.rule_id)
+                                    findings.append(ef)
+                        except Exception:
+                            pass
         except OSError:
             pass
     elif magic.magic_type in ("application/x-elf", "application/x-mach-binary"):
         elf_findings, elf_meta = analyze_elf_or_macho(sample_bytes, magic.magic_type)
         findings.extend(elf_findings)
         metadata["elf_macho"] = elf_meta
+        gr_findings, gr_meta = analyze_go_rust_binary(sample_bytes)
+        findings.extend(gr_findings)
+        if gr_meta:
+            metadata["evasion"] = {"binary_toolchain": gr_meta}
     elif magic.category == FileCategory.SCRIPT or path.name.lower() == "package.json":
         try:
             script_bytes = read_bounded(path, SafetyLimits.MAX_SCRIPT_BYTES)

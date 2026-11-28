@@ -126,6 +126,84 @@ CAPABILITY_CLUSTERS: list[dict[str, Any]] = [
         "max_total_imports": 25,
         "description": "Executable imports very few symbols while relying on LoadLibrary/GetProcAddress and executable memory allocation — a hallmark of packed loaders or shellcode runners.",
     },
+    {
+        "id": "PE_CAP_REVERSE_SHELL_C2",
+        "title": "Reverse shell / interactive C2 command-channel API cluster",
+        "mitre": ["T1059", "T1071"],
+        "severity": RiskLevel.HIGH,
+        "score": 44,
+        "required_groups": [
+            {
+                "WSAStartup", "WSASocketA", "WSASocketW", "connect", "WSAConnect",
+                "WinHttpOpen", "WinHttpConnect", "InternetOpenA", "InternetOpenW",
+                "InternetConnectA", "InternetConnectW", "InternetOpenUrlA", "InternetOpenUrlW",
+            },
+            {"CreateProcessA", "CreateProcessW", "CreateProcessAsUserA", "CreateProcessAsUserW", "WinExec"},
+            {"CreatePipe", "PeekNamedPipe", "SetStdHandle", "DuplicateHandle", "CreateNamedPipeA", "CreateNamedPipeW"},
+        ],
+        "description": "Binary combines network client/socket APIs with process spawning and anonymous/named pipe stdio redirection — the classic static footprint of custom C/C++ reverse shells and C2 agents.",
+    },
+    {
+        "id": "PE_CAP_INFOSTEALER_DPAPI",
+        "title": "Credential / browser / wallet infostealer cluster (DPAPI + sensitive targets)",
+        "mitre": ["T1555.003", "T1539"],
+        "severity": RiskLevel.HIGH,
+        "score": 48,
+        "required_groups": [
+            {"CryptUnprotectData", "BCryptDecrypt", "NCryptDecrypt", "CredEnumerateA", "CredEnumerateW"},
+        ],
+        "required_strings": [
+            b"Login Data", b"Local State", b"Web Data", b"key4.db", b"logins.json",
+            b"wallet.dat", b"MetaMask", b"Electrum", b"Local Storage\\leveldb", b"\\tdata\\",
+        ],
+        "min_string_hits": 1,
+        "description": "Binary imports Windows DPAPI or credential decryption APIs alongside hardcoded browser credential store, cookie database, or cryptocurrency wallet paths.",
+    },
+    {
+        "id": "PE_CAP_RANSOMWARE_CRYPTO",
+        "title": "Ransomware encryption & recovery-inhibition cluster",
+        "mitre": ["T1486", "T1490"],
+        "severity": RiskLevel.HIGH,
+        "score": 46,
+        "required_groups": [
+            {"FindFirstFileA", "FindFirstFileW", "FindFirstFileExA", "FindFirstFileExW", "FindNextFileA", "FindNextFileW"},
+            {"CryptEncrypt", "CryptGenKey", "CryptImportKey", "BCryptEncrypt", "BCryptGenerateSymmetricKey"},
+        ],
+        "required_strings": [
+            b"vssadmin", b"wbadmin", b"bcdedit", b"shadowcopy", b"Win32_ShadowCopy",
+            b"YOUR FILES", b"DECRYPT_INSTRUCTIONS", b"README_RESTORE", b".locked", b"ransom",
+        ],
+        "min_string_hits": 1,
+        "description": "Binary combines recursive filesystem traversal and symmetric/asymmetric encryption APIs with shadow-copy inhibition or ransom-note indicators.",
+    },
+    {
+        "id": "PE_CAP_PERSISTENCE_INSTALL",
+        "title": "Windows persistence installation cluster (Run key / Service / Task)",
+        "mitre": ["T1547.001", "T1543.003"],
+        "severity": RiskLevel.MEDIUM,
+        "score": 30,
+        "required_groups": [
+            {"RegSetValueExA", "RegSetValueExW", "CreateServiceA", "CreateServiceW", "ChangeServiceConfigA", "ChangeServiceConfigW"},
+        ],
+        "required_strings": [
+            b"CurrentVersion\\Run", b"CurrentVersion\\RunOnce", b"schtasks",
+            b"\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+        ],
+        "min_string_hits": 1,
+        "description": "Binary imports registry-write or service-creation APIs alongside autostart persistence paths.",
+    },
+    {
+        "id": "PE_CAP_SCREEN_EXFIL",
+        "title": "Screen/clipboard surveillance paired with network exfiltration",
+        "mitre": ["T1113", "T1115", "T1041"],
+        "severity": RiskLevel.MEDIUM,
+        "score": 28,
+        "required_groups": [
+            {"BitBlt", "CreateCompatibleBitmap", "GetClipboardData"},
+            {"HttpSendRequestA", "HttpSendRequestW", "WinHttpSendRequest", "InternetWriteFile", "send", "WSASend"},
+        ],
+        "description": "Binary combines screen-capture or clipboard-harvesting APIs with outbound network transmission functions.",
+    },
 ]
 
 
@@ -211,11 +289,15 @@ def analyze_pe(file_path: Path, raw_bytes: Optional[bytes] = None) -> tuple[list
                     break
         meta["is_reproducible_build"] = is_repro_build
 
-        # Imphash (standard DFIR clustering hash)
+        # Imphash & Rich Header Hash (standard DFIR clustering fingerprints)
         try:
             meta["imphash"] = pe.get_imphash()
         except Exception:
             meta["imphash"] = ""
+        try:
+            meta["rich_header_hash"] = pe.get_rich_header_hash() or ""
+        except Exception:
+            meta["rich_header_hash"] = ""
 
         # Compile timestamp check (skip for /Brepro builds where TimeDateStamp is a build hash,
         # and for Xbox Code Catalog containers which zero out the timestamp)
@@ -396,6 +478,7 @@ def analyze_pe(file_path: Path, raw_bytes: Optional[bytes] = None) -> tuple[list
         meta["imported_function_count"] = len(imported_funcs)
         meta["imported_dlls_sample"] = imported_dlls[:20]
 
+        raw_lower = raw_bytes[: 4 * 1024 * 1024].lower()
         for cluster in CAPABILITY_CLUSTERS:
             max_imp = cluster.get("max_total_imports")
             if max_imp is not None and len(imported_funcs) > max_imp:
@@ -408,20 +491,36 @@ def analyze_pe(file_path: Path, raw_bytes: Optional[bytes] = None) -> tuple[list
                     all_groups_ok = False
                     break
                 matched_apis.extend(hits)
-            if all_groups_ok:
-                findings.append(
-                    Finding(
-                        rule_id=cluster["id"],
-                        engine="pe",
-                        category="pe_capabilities",
-                        title=cluster["title"],
-                        description=cluster["description"],
-                        severity=cluster["severity"],
-                        score_delta=cluster["score"],
-                        mitre_attack=cluster["mitre"],
-                        evidence={"matched_imports": matched_apis},
-                    )
+            if not all_groups_ok:
+                continue
+
+            req_strings: list[bytes] = cluster.get("required_strings") or []
+            matched_strings: list[str] = []
+            if req_strings:
+                for token in req_strings:
+                    tok_low = token.lower()
+                    # Check both ASCII and UTF-16LE representations inside the PE
+                    if tok_low in raw_lower or tok_low.decode("ascii", errors="ignore").encode("utf-16le") in raw_lower:
+                        matched_strings.append(token.decode("ascii", errors="replace"))
+                if len(matched_strings) < int(cluster.get("min_string_hits", 1)):
+                    continue
+
+            ev: dict[str, Any] = {"matched_imports": matched_apis}
+            if matched_strings:
+                ev["matched_strings"] = matched_strings[:10]
+            findings.append(
+                Finding(
+                    rule_id=cluster["id"],
+                    engine="pe",
+                    category="pe_capabilities",
+                    title=cluster["title"],
+                    description=cluster["description"],
+                    severity=cluster["severity"],
+                    score_delta=cluster["score"],
+                    mitre_attack=cluster["mitre"],
+                    evidence=ev,
                 )
+            )
 
         # Extract Authenticode PKCS#7 blob if present
         pkcs7_blob = _extract_authenticode_blob(pe, raw_bytes)
