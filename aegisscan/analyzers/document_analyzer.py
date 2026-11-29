@@ -1,7 +1,7 @@
-"""Static analyzers for Office documents (OLE2/OOXML), PDFs, and Windows Shortcuts (.lnk).
+"""Static analyzers for Office documents (OLE2/OOXML), PDFs, Windows Shortcuts (.lnk), and Windows Installers (.msi).
 
 100% passive binary/XML parsing — never opens documents in Office, never renders PDFs,
-and never resolves or executes .lnk targets.
+never resolves or executes .lnk targets, and never runs msiexec.
 """
 
 from __future__ import annotations
@@ -422,6 +422,92 @@ def analyze_lnk(file_path: Path, raw_bytes: bytes | None = None) -> tuple[list[F
                 score_delta=55,
                 mitre_attack=["T1027"],
                 evidence={"arguments_length": len(args_text)},
+            )
+        )
+
+    return findings, meta
+
+
+# ── Windows Installer (.msi) OLE2 CustomAction Static Inspector ────────────
+
+MSI_SUSPICIOUS_CMD_RE = re.compile(
+    r"(?:powershell(?:\.exe)?[^\r\n]{0,160}(?:-enc|-w(?:indowstyle)?\s+hidden|-ep\s+bypass|iex|DownloadString|http))"
+    r"|(?:mshta(?:\.exe)?\s+[^\r\n]{0,120}(?:https?://|javascript:|vbscript:))"
+    r"|(?:certutil(?:\.exe)?\s+[^\r\n]{0,100}(?:-urlcache|-decode))"
+    r"|(?:CreateObject\s*\(\s*[\"']WScript\.Shell[\"']\s*\))"
+    r"|(?:cmd(?:\.exe)?\s+/[ck]\s+[^\r\n]{0,140}(?:curl|bitsadmin|powershell|mshta|https?://))",
+    re.IGNORECASE,
+)
+
+
+def analyze_msi(file_path: Path, raw_bytes: bytes | None = None) -> tuple[list[Finding], dict[str, Any]]:
+    """Passively inspect Windows Installer (.msi) OLE2 streams for malicious CustomActions & embedded scripts."""
+    findings: list[Finding] = []
+    meta: dict[str, Any] = {"is_msi": True, "streams_count": 0}
+
+    data = raw_bytes if raw_bytes is not None else file_path.read_bytes()[: 8 * 1024 * 1024]
+    data = data[: 8 * 1024 * 1024]
+    if not data.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        return findings, meta
+
+    stream_names: list[str] = []
+    has_custom_action = False
+    try:
+        import olefile
+
+        if olefile.isOleFile(data):
+            with olefile.OleFileIO(data) as ole:
+                entries = ole.listdir(streams=True, storages=False)
+                stream_names = ["/".join(e) for e in entries[:120]]
+                meta["streams_count"] = len(entries)
+                meta["streams_sample"] = stream_names[:25]
+                if any("customaction" in s.lower() for s in stream_names):
+                    has_custom_action = True
+    except Exception as exc:
+        meta["ole_note"] = str(exc)[:100]
+
+    # Also check raw ASCII / UTF-16LE strings for CustomAction markers & weaponized commands
+    ascii_text = data.decode("latin-1", errors="ignore")
+    utf16_runs = re.findall(rb"(?:[\x20-\x7e]\x00){6,300}", data)
+    utf16_text = "\n".join(r[::2].decode("ascii", errors="ignore") for r in utf16_runs[:250])
+    combined = ascii_text + "\n" + utf16_text
+
+    if not has_custom_action and "CustomAction" in combined:
+        has_custom_action = True
+    meta["has_custom_action"] = has_custom_action
+
+    cmd_matches = [m.group(0).strip().replace("\r", " ").replace("\n", " ")[:180] for m in MSI_SUSPICIOUS_CMD_RE.finditer(combined)]
+    unique_cmds = list(dict.fromkeys(cmd_matches))[:6]
+
+    if unique_cmds and has_custom_action:
+        findings.append(
+            Finding(
+                rule_id="MSI_MALICIOUS_CUSTOM_ACTION",
+                engine="document",
+                category="document_macro",
+                title=f"Windows Installer (.msi) embeds suspicious CustomAction command(s) ({len(unique_cmds)})",
+                description=(
+                    "MSI package defines CustomAction table entries alongside weaponized PowerShell, "
+                    "WScript.Shell, mshta, or LOLBin execution commands — common in trojanized MSI installers."
+                ),
+                severity=RiskLevel.CRITICAL,
+                score_delta=82,
+                mitre_attack=["T1218.007", "T1059"],
+                evidence={"has_custom_action": True, "matched_commands": unique_cmds},
+            )
+        )
+    elif unique_cmds:
+        findings.append(
+            Finding(
+                rule_id="MSI_SUSPICIOUS_EMBEDDED_COMMAND",
+                engine="document",
+                category="document_macro",
+                title="Windows Installer (.msi) embeds suspicious shell/LOLBin command strings",
+                description="MSI binary contains obfuscated PowerShell, WScript.Shell, or remote LOLBin execution patterns.",
+                severity=RiskLevel.HIGH,
+                score_delta=62,
+                mitre_attack=["T1218.007"],
+                evidence={"matched_commands": unique_cmds},
             )
         )
 

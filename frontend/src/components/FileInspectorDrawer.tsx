@@ -218,6 +218,9 @@ export const FileInspectorDrawer: React.FC<Props> = ({
   const syscallEv = (evasionMeta?.syscall_evasion as Record<string, unknown> | undefined) || undefined
   const stackStrs = (evasionMeta?.stack_strings as string[] | undefined) || []
   const xorDec = (evasionMeta?.xor_decoded as Array<Record<string, unknown>> | undefined) || []
+  const mbXorDec = (evasionMeta?.multibyte_xor_decoded as Array<Record<string, unknown>> | undefined) || []
+  const b64Payloads = (evasionMeta?.base64_decoded_payloads as Array<Record<string, unknown>> | undefined) || []
+  const csConfig = (evasionMeta?.cobalt_strike_config as Record<string, unknown> | undefined) || undefined
   const toolchain = (evasionMeta?.binary_toolchain as Record<string, unknown> | undefined) || undefined
   const dotnetMeta = (detail?.metadata?.dotnet as Record<string, unknown> | undefined) || undefined
   const deepMeta = (detail?.metadata?.deep_analysis as Record<string, unknown> | undefined) || undefined
@@ -526,6 +529,9 @@ export const FileInspectorDrawer: React.FC<Props> = ({
               {(apiHashing ||
                 stackStrs.length > 0 ||
                 xorDec.length > 0 ||
+                mbXorDec.length > 0 ||
+                b64Payloads.length > 0 ||
+                Boolean(csConfig) ||
                 Boolean(toolchain?.language) ||
                 ((syscallEv?.direct_stubs as unknown[] | undefined)?.length || 0) > 0 ||
                 ((syscallEv?.indirect_stubs as unknown[] | undefined)?.length || 0) > 0) && (
@@ -567,13 +573,45 @@ export const FileInspectorDrawer: React.FC<Props> = ({
                   )}
                   {xorDec.length > 0 && (
                     <div className="space-y-1">
-                      <div className="text-[11px] text-red-200 font-semibold">XOR-Decoded Hidden Payloads:</div>
+                      <div className="text-[11px] text-red-200 font-semibold">Single-Byte XOR Decoded Payloads:</div>
                       {xorDec.map((x, i) => (
                         <div key={i} className="rounded-lg bg-[#070b14] border border-red-500/30 p-2 font-mono text-[11px] text-red-200 break-all">
                           <span className="text-[#00E5FF]">Key {String(x.xor_key)}</span>:{' '}
                           {((x.decoded_strings as string[]) || []).slice(0, 4).join(' | ')}
                         </div>
                       ))}
+                    </div>
+                  )}
+                  {mbXorDec.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-red-200 font-semibold">Multi-Byte Repeating XOR Decoded Payloads:</div>
+                      {mbXorDec.map((x, i) => (
+                        <div key={i} className="rounded-lg bg-[#070b14] border border-red-500/35 p-2 font-mono text-[11px] text-red-200 break-all">
+                          <span className="text-[#00E5FF]">Key 0x{String(x.key_hex)} ({String(x.key_length)}B)</span>:{' '}
+                          {((x.decoded_strings as string[]) || []).slice(0, 4).join(' | ')}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {b64Payloads.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-amber-200 font-semibold">Carved Base64 / Base64+Gzip Payloads ({b64Payloads.length}):</div>
+                      {b64Payloads.slice(0, 4).map((b, i) => (
+                        <div key={i} className="rounded-lg bg-[#070b14] border border-amber-500/30 p-2 font-mono text-[11px] text-amber-200 break-all">
+                          <span className="text-[#00E5FF]">{b.gzip_compressed ? 'Base64+Gzip' : 'Base64'}</span>:{' '}
+                          {String(b.preview || '')}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {csConfig && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-red-300 font-semibold">
+                        Carved Cobalt Strike Beacon Config ({String(csConfig.version || 'TLV')}):
+                      </div>
+                      <pre className="rounded-lg bg-[#070b14] border border-red-500/40 p-2 font-mono text-[11px] text-red-200 overflow-x-auto">
+                        {JSON.stringify(csConfig, null, 2)}
+                      </pre>
                     </div>
                   )}
                 </div>

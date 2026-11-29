@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Brain,
   Cpu,
@@ -7,6 +7,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Terminal,
+  Upload,
   Zap,
 } from 'lucide-react'
 import { api, formatBytes } from '../api'
@@ -32,18 +33,66 @@ export const DeepLabView: React.FC<Props> = ({ initialPath = '', defenderAvailab
   const [runDisasm, setRunDisasm] = useState(true)
   const [runDef, setRunDef] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [dragActive, setDragActive] = useState(false)
+  const [droppedFileName, setDroppedFileName] = useState<string | null>(null)
+  const [installingPlugin, setInstallingPlugin] = useState(false)
+  const [pluginMsg, setPluginMsg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<FileResultRow | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const handleInstallUnicornPlugin = async () => {
+    setInstallingPlugin(true)
+    setPluginMsg(null)
+    try {
+      await api.installUnicornPlugin()
+      setPluginMsg('Optional GPLv2 Unicorn plugin verified (SHA-256) and installed. Re-run analysis to emulate!')
+    } catch (err) {
+      setPluginMsg(`Plugin install failed: ${err instanceof Error ? err.message : 'error'}`)
+    } finally {
+      setInstallingPlugin(false)
+    }
+  }
 
   useEffect(() => {
     if (initialPath) setFilePath(initialPath)
   }, [initialPath])
+
+  const handleUploadFile = async (file: File) => {
+    setBusy(true)
+    setError(null)
+    setDroppedFileName(file.name)
+    try {
+      const res = await api.uploadDeepLab(file, {
+        run_emulation: runEmu,
+        run_disasm_capa: runDisasm,
+        run_defender: runDef,
+      })
+      setResult(res)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Deep Lab upload analysis failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setDragActive(false)
+    if (busy) return
+    const file = e.dataTransfer?.files?.[0]
+    if (file) {
+      void handleUploadFile(file)
+    }
+  }
 
   const handleAnalyze = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!filePath.trim()) return
     setBusy(true)
     setError(null)
+    setDroppedFileName(null)
     try {
       const res = await api.runDeepLab({
         file_path: filePath.trim(),
@@ -84,6 +133,53 @@ export const DeepLabView: React.FC<Props> = ({ initialPath = '', defenderAvailab
         </div>
 
         <form onSubmit={handleAnalyze} className="space-y-3">
+          {/* Local Drag-and-Drop / Click-to-Select Dropzone */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault()
+              if (!busy) setDragActive(true)
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={handleDrop}
+            onClick={() => !busy && fileInputRef.current?.click()}
+            className={`cursor-pointer rounded-xl border border-dashed px-5 py-4 transition-all flex flex-col sm:flex-row items-center justify-between gap-3 ${
+              dragActive
+                ? 'border-[#00E5FF] bg-[#00E5FF]/10 shadow-inner shadow-[#00E5FF]/10'
+                : 'border-slate-700/90 bg-[#070b14]/80 hover:border-[#00E5FF]/60 hover:bg-[#0a1120]'
+            }`}
+          >
+            <div className="flex items-center gap-3 text-left">
+              <div className="w-9 h-9 rounded-lg bg-[#00E5FF]/10 border border-[#00E5FF]/25 flex items-center justify-center shrink-0">
+                <Upload className="w-4 h-4 text-[#00E5FF]" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-white">
+                  {busy && droppedFileName
+                    ? `Analyzing ${droppedFileName} in Deep Lab...`
+                    : 'Drag & drop any suspicious file here — or click to browse'}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  PE, DLL, MSI, LNK, PDF, Office, BAT/PS1/HTA/SVG, ELF, ZIP &bull; Up to 100 MB &bull; Strictly localhost &amp; auto-wiped after triage
+                </div>
+              </div>
+            </div>
+            <span className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-[11px] font-semibold text-slate-200 shrink-0">
+              Choose File
+            </span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                if (file) {
+                  void handleUploadFile(file)
+                }
+                e.target.value = ''
+              }}
+            />
+          </div>
+
           <div className="flex flex-col sm:flex-row gap-2.5">
             <input
               type="text"
@@ -227,6 +323,22 @@ export const DeepLabView: React.FC<Props> = ({ initialPath = '', defenderAvailab
                     </div>
                   </div>
                 </div>
+                {!emu.available && (
+                  <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 p-3 space-y-2 text-xs">
+                    <div className="text-amber-200">
+                      Optional GPLv2 Unicorn CPU Emulation plugin is not installed (PyInstaller/PE/XOR static unpackers still ran).
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleInstallUnicornPlugin}
+                      disabled={installingPlugin}
+                      className="rounded-lg bg-[#2DD48F]/20 border border-[#2DD48F]/40 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-[#2DD48F]/30 disabled:opacity-50"
+                    >
+                      {installingPlugin ? 'Downloading & Verifying SHA-256...' : 'Install Optional Unicorn Plugin (GPLv2)'}
+                    </button>
+                    {pluginMsg && <div className="text-[11px] font-mono text-cyan-200">{pluginMsg}</div>}
+                  </div>
+                )}
                 {Array.isArray(emu.api_trace) && emu.api_trace.length > 0 && (
                   <div>
                     <div className="text-[11px] text-slate-400 mb-1.5">Emulated Win32 API Trace:</div>

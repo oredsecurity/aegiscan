@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import string
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
@@ -19,12 +21,13 @@ from pydantic import BaseModel
 from . import __app_name__, __vendor__, __version__, __website__
 from .analyzers.defender_bridge import locate_mpcmdrun, scan_with_defender
 from .analyzers.disasm_capa import run_deep_binary_analysis
-from .analyzers.emulator_unpacker import run_emulation_and_unpacking
+from .analyzers.emulator_unpacker import get_unicorn_plugin_status, run_emulation_and_unpacking
 from .analyzers.threat_intel import lookup_malwarebazaar_hash, lookup_virustotal_hash
 from .analyzers.yara_engine import compile_ruleset
 from .config import DEFAULT_DB_PATH, DEFAULT_RULES_DIR, FRONTEND_DIST_DIR, PROFILES
 from .db import ScanDatabase
 from .engine import ScanOrchestrator, analyze_single_file
+from .mcp_server import get_mcp_client_config
 from .models import Finding, ScanConfig, ScanProfile, ScanStatus, SignatureInfo
 from .realtime_guard import RealTimeGuard, run_host_forensic_audit
 from .reporting import export_csv, export_html, export_json, export_sarif
@@ -32,9 +35,11 @@ from .rules_manager import (
     delete_community_rule,
     get_rules_inventory,
     import_yara_zip_bytes,
+    install_unicorn_plugin,
     save_custom_yara_rule,
     sync_capa_rules,
     sync_yara_forge_core,
+    uninstall_unicorn_plugin,
     validate_yara_source,
 )
 from .scoring import calculate_risk_score
@@ -154,11 +159,8 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             dotnet_ok = True
         except ImportError:
             pass
-        try:
-            import unicorn  # noqa: F401
-            unicorn_ok = True
-        except ImportError:
-            pass
+        uni_status = get_unicorn_plugin_status()
+        unicorn_ok = bool(uni_status["available"])
         guard_state = live_guard.status()
         return {
             "app_name": __app_name__,
@@ -179,6 +181,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             "capstone_available": capstone_ok,
             "capa_available": capa_ok,
             "unicorn_available": unicorn_ok,
+            "unicorn_plugin": uni_status,
             "ml_classifier_available": True,
             "guard_running": guard_state["running"],
             "guard_watched_count": len(guard_state["watched_dirs"]),
@@ -276,6 +279,46 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
             return sync_capa_rules()
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"capa-rules sync failed: {exc}")
+
+    # ── Optional External Subprocess Plugins (GPLv2 Unicorn CPU Emulator) ──
+
+    @application.get("/api/plugins/unicorn")
+    def unicorn_plugin_status_endpoint() -> dict[str, Any]:
+        return get_unicorn_plugin_status()
+
+    @application.post("/api/plugins/unicorn/install")
+    def install_unicorn_plugin_endpoint() -> dict[str, Any]:
+        try:
+            return install_unicorn_plugin()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Unicorn plugin install failed: {exc}")
+
+    @application.post("/api/plugins/unicorn/import-zip")
+    async def import_unicorn_plugin_zip_endpoint(
+        request: Request,
+        verify_sha256: bool = Query(True),
+    ) -> dict[str, Any]:
+        raw = await request.body()
+        if not raw or len(raw) > 120 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Plugin ZIP must be between 1 byte and 120 MB.")
+        try:
+            return install_unicorn_plugin(local_zip_bytes=raw, verify_sha256=verify_sha256)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Unicorn plugin import failed: {exc}")
+
+    @application.delete("/api/plugins/unicorn")
+    def uninstall_unicorn_plugin_endpoint() -> dict[str, Any]:
+        return uninstall_unicorn_plugin()
+
+    # ── Native AI / MCP Server Setup Config ────────────────────────────────
+
+    @application.get("/api/mcp/config")
+    def mcp_config_endpoint() -> dict[str, Any]:
+        return get_mcp_client_config()
 
     # ── Local Directory Browser (for New Scan Folder Picker) ───────────────
 
@@ -551,25 +594,26 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
 
         return {**emu_payload, "new_findings_added": len(fresh_findings)}
 
-    @application.post("/api/lab/analyze")
-    def deep_lab_analyze(req: DeepLabReq) -> dict[str, Any]:
-        """Single-file Deep Lab workbench: full static + ML + Unicorn emulation/unpacking + Capstone + capa."""
-        p = Path(req.file_path).expanduser().resolve()
-        if not p.is_file():
-            raise HTTPException(status_code=400, detail=f"File not found: {req.file_path}")
-
+    def _run_deep_lab_on_path(
+        p: Path,
+        *,
+        run_emulation: bool,
+        run_disasm_capa: bool,
+        run_defender: bool,
+        display_name: Optional[str] = None,
+    ) -> dict[str, Any]:
         bundle = compile_ruleset()
         cfg = ScanConfig(
             target_path=str(p),
             profile=ScanProfile.FORENSIC,
-            enable_defender=req.run_defender,
+            enable_defender=run_defender,
             verify_signatures=True,
         )
         res = analyze_single_file(str(p), config=cfg, yara_rules=bundle.rules)
         findings = list(res.findings)
         existing_ids = {f.rule_id for f in findings}
 
-        if req.run_emulation and "emulation_unpacker" not in res.metadata:
+        if run_emulation and "emulation_unpacker" not in res.metadata:
             emu = run_emulation_and_unpacking(p, yara_rules=bundle.rules)
             res.metadata["emulation_unpacker"] = {k: v for k, v in emu.items() if k != "findings"}
             for f in emu.get("findings", []):
@@ -577,7 +621,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
                     existing_ids.add(f.rule_id)
                     findings.append(f)
 
-        if req.run_disasm_capa and res.magic_type in ("application/x-dosexec", "application/x-elf"):
+        if run_disasm_capa and res.magic_type in ("application/x-dosexec", "application/x-elf"):
             deep = run_deep_binary_analysis(p)
             res.metadata["deep_analysis"] = {
                 "duration_ms": deep["duration_ms"],
@@ -595,7 +639,54 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         res.risk_level = lvl
         res.verdict = verdict
         res.metadata["scoring"] = rationale
+        if display_name:
+            res.file_name = display_name
+            res.file_path = f"uploaded://{display_name}"
         return res.model_dump(mode="json")
+
+    @application.post("/api/lab/analyze")
+    def deep_lab_analyze(req: DeepLabReq) -> dict[str, Any]:
+        """Single-file Deep Lab workbench: full static + ML + Unicorn emulation/unpacking + Capstone + capa."""
+        p = Path(req.file_path).expanduser().resolve()
+        if not p.is_file():
+            raise HTTPException(status_code=400, detail=f"File not found: {req.file_path}")
+        return _run_deep_lab_on_path(
+            p,
+            run_emulation=req.run_emulation,
+            run_disasm_capa=req.run_disasm_capa,
+            run_defender=req.run_defender,
+        )
+
+    @application.post("/api/lab/upload")
+    async def deep_lab_upload(
+        request: Request,
+        filename: str = Query("uploaded_sample.bin"),
+        run_emulation: bool = Query(True),
+        run_disasm_capa: bool = Query(True),
+        run_defender: bool = Query(False),
+    ) -> dict[str, Any]:
+        """Drag-and-drop / file-picker Deep Lab upload: read-only temp scan with guaranteed cleanup."""
+        raw = await request.body()
+        if not raw or len(raw) > 100 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="Uploaded file must be between 1 byte and 100 MB.")
+
+        # Strict filename sanitization (prevent any path traversal or illegal Windows chars)
+        raw_leaf = Path(filename.replace("\\", "/")).name
+        safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", raw_leaf).strip(" .")
+        if not safe_name or safe_name in (".", ".."):
+            safe_name = "uploaded_sample.bin"
+        safe_name = safe_name[:160]
+
+        with tempfile.TemporaryDirectory(prefix="aegiscan_lab_") as tmp_dir:
+            tmp_path = Path(tmp_dir) / safe_name
+            tmp_path.write_bytes(raw)
+            return _run_deep_lab_on_path(
+                tmp_path,
+                run_emulation=run_emulation,
+                run_disasm_capa=run_disasm_capa,
+                run_defender=run_defender,
+                display_name=safe_name,
+            )
 
     # ── Real-Time Live Guard & Host Forensic Audit ─────────────────────────
 

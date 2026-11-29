@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
   Activity,
+  Bot,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -26,12 +27,13 @@ import { AboutOredView } from './components/AboutOredView'
 import { AllowlistView } from './components/AllowlistView'
 import { DeepLabView } from './components/DeepLabView'
 import { FileInspectorDrawer } from './components/FileInspectorDrawer'
+import { IntegrationsView } from './components/IntegrationsView'
 import { LiveGuardView } from './components/LiveGuardView'
 import { NewScanModal } from './components/NewScanModal'
 import { RulesAndTrustView } from './components/RulesAndTrustView'
 import type { FileResultRow, LiveProgress, MLReport, RiskLevel, ScanIOCSummary, ScanRecord, SystemStatus } from './types'
 
-type NavTab = 'console' | 'guard' | 'lab' | 'rules' | 'allowlist' | 'about'
+type NavTab = 'console' | 'guard' | 'lab' | 'integrations' | 'rules' | 'allowlist' | 'about'
 
 const SEV_PILL: Record<RiskLevel, string> = {
   critical: 'bg-red-500/20 text-red-300 border-red-500/40',
@@ -173,6 +175,7 @@ export default function App() {
     { id: 'console', label: 'Triage Console', icon: ShieldCheck, badge: scans.length ? String(scans.length) : undefined },
     { id: 'guard', label: 'Live Guard', icon: Radio, liveDot: Boolean(status?.guard_running) },
     { id: 'lab', label: 'Deep Lab', icon: FlaskConical },
+    { id: 'integrations', label: 'AI & Plugins', icon: Bot, badge: 'MCP' },
     {
       id: 'rules',
       label: 'Rules & Intel',
@@ -300,6 +303,8 @@ export default function App() {
                 ? 'Live Guard & Host Audit'
                 : tab === 'lab'
                 ? 'Deep Lab Workbench'
+                : tab === 'integrations'
+                ? 'AI Agent (MCP) & Optional Plugins'
                 : tab === 'rules'
                 ? 'YARA-X & Mandiant capa Rulesets'
                 : tab === 'allowlist'
@@ -343,6 +348,9 @@ export default function App() {
               initialPath={labInitialPath}
               defenderAvailable={Boolean(status?.defender_available)}
             />
+          )}
+          {tab === 'integrations' && (
+            <IntegrationsView status={status} onStatusChanged={refreshSystemAndScans} />
           )}
           {tab === 'rules' && <RulesAndTrustView status={status} />}
           {tab === 'allowlist' && <AllowlistView />}

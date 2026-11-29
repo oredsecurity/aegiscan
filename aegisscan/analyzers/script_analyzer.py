@@ -183,7 +183,124 @@ SCRIPT_RULES: list[dict[str, Any]] = [
         ),
         "description": "Script instantiates WScript.Shell to invoke PowerShell, cmd.exe, or a LOLBin downloader.",
     },
+    {
+        "id": "SCRIPT_HTA_MALICIOUS_DROPPER",
+        "title": "Weaponized HTML Application (.hta) script execution dropper",
+        "category": "script_threat",
+        "severity": RiskLevel.CRITICAL,
+        "score": 82,
+        "mitre": ["T1218.005", "T1059"],
+        "pattern": re.compile(
+            r"<hta:application[\s\S]{0,4000}(?:WScript\.Shell|ActiveXObject|CreateObject\s*\(|powershell|cmd\.exe|mshta|XMLHTTP)",
+            re.IGNORECASE,
+        ),
+        "description": "HTML Application (.hta) embeds ActiveX/WScript or shell execution — a primary phishing dropper format.",
+    },
+    {
+        "id": "SCRIPT_HTML_SVG_SMUGGLING",
+        "title": "HTML/SVG Smuggling payload delivery (atob + Blob/Uint8Array auto-download)",
+        "category": "script_threat",
+        "severity": RiskLevel.HIGH,
+        "score": 74,
+        "mitre": ["T1027.006"],
+        "pattern": re.compile(
+            r"(?:<svg|<html|<!doctype\s+html)[\s\S]{0,6000}(?:atob\s*\(|fromCharCode)[\s\S]{0,3000}(?:new\s+Blob\s*\(|Uint8Array|createObjectURL|msSaveOrOpenBlob)",
+            re.IGNORECASE,
+        ),
+        "description": "HTML or SVG file decodes an embedded payload in JavaScript and synthesizes a local Blob/file download to bypass email/proxy gateways.",
+    },
+    {
+        "id": "SCRIPT_CLICKFIX_LOLBIN_CHAIN",
+        "title": "ClickFix / multi-stage LOLBin remote execution chain",
+        "category": "script_threat",
+        "severity": RiskLevel.HIGH,
+        "score": 70,
+        "mitre": ["T1204.004", "T1218"],
+        "pattern": re.compile(
+            r"(?:cmd(?:\.exe)?\s+/[ck]\s+[^\r\n]{0,160}(?:curl|mshta|certutil|bitsadmin|powershell)[^\r\n]{0,160}https?://)"
+            r"|(?:conhost(?:\.exe)?\s+--headless\s+[^\r\n]{0,120}(?:powershell|cmd|mshta))",
+            re.IGNORECASE,
+        ),
+        "description": "Matches modern ClickFix / headless-console LOLBin remote download-and-execute chains.",
+    },
 ]
+
+_BAT_SET_RE = re.compile(r'^\s*@?set\s+"?([A-Za-z0-9_]+)=([^"\r\n]*)"?\s*$', re.IGNORECASE)
+_BAT_SLICE_RE = re.compile(r"%([A-Za-z0-9_]+):~(-?\d+)(?:,(-?\d+))?%")
+_BAT_VAR_RE = re.compile(r"%([A-Za-z0-9_]+)%")
+
+
+def _deobfuscate_batch(text: str) -> tuple[str, bool, dict[str, int]]:
+    """Passively de-obfuscate Windows .bat/.cmd caret escaping and %var:~i,n% slicing."""
+    env: dict[str, str] = {}
+    slice_subs = 0
+    caret_strips = 0
+    empty_var_strips = 0
+    out_lines: list[str] = []
+
+    for raw_line in text.splitlines()[:1500]:
+        # Strip inline carets outside comments (`rem`)
+        stripped = raw_line.lstrip()
+        if stripped.lower().startswith(("rem ", "::")):
+            continue
+        # Count caret obfuscation like p^o^w^e^r^s^h^e^l^l
+        c_hits = len(re.findall(r"[A-Za-z]\^[A-Za-z]", raw_line))
+        caret_strips += c_hits
+        line = re.sub(r"\^([A-Za-z0-9_./:-])", r"\1", raw_line)
+
+        # Expand %var:~start,len%
+        def _repl_slice(m: re.Match[str]) -> str:
+            nonlocal slice_subs
+            vname = m.group(1).lower()
+            if vname not in env:
+                return m.group(0)
+            val = env[vname]
+            start = int(m.group(2))
+            length = int(m.group(3)) if m.group(3) is not None else None
+            slice_subs += 1
+            if length is None:
+                return val[start:]
+            if length >= 0:
+                return val[start : start + length]
+            return val[start:length]
+
+        line = _BAT_SLICE_RE.sub(_repl_slice, line)
+
+        # Expand known %var% and strip undefined stealth vars like p%junk%o%junk%wershell
+        def _repl_var(m: re.Match[str]) -> str:
+            nonlocal empty_var_strips, slice_subs
+            vname = m.group(1).lower()
+            if vname in env:
+                slice_subs += 1
+                return env[vname]
+            # Preserve standard Windows environment variables
+            if vname in {
+                "path", "temp", "tmp", "appdata", "localappdata", "userprofile",
+                "systemroot", "windir", "comspec", "programfiles", "programdata",
+                "computername", "username", "cd", "errorlevel", "date", "time", "random",
+            }:
+                return m.group(0)
+            empty_var_strips += 1
+            return ""
+
+        line = _BAT_VAR_RE.sub(_repl_var, line)
+
+        # Capture set assignments (including chained `set a=x&set b=y` on one line)
+        if re.match(r"^\s*@?set\s+", line, re.IGNORECASE):
+            for seg in re.split(r"&(?=\s*@?set\s+)", line, flags=re.IGNORECASE):
+                sm = _BAT_SET_RE.match(seg)
+                if sm and len(env) < 256:
+                    env[sm.group(1).lower()] = sm.group(2)
+        out_lines.append(line)
+
+    normalized = "\n".join(out_lines)
+    stats = {
+        "caret_strips": caret_strips,
+        "var_slice_expansions": slice_subs,
+        "undefined_var_strips": empty_var_strips,
+    }
+    was_obfuscated = caret_strips >= 4 or slice_subs >= 4 or empty_var_strips >= 4
+    return normalized, was_obfuscated, stats
 
 
 def _try_decode_ps_b64(b64_token: str) -> str:
@@ -245,7 +362,45 @@ def analyze_script(raw_bytes: bytes, extension: str) -> tuple[list[Finding], dic
             )
         )
 
-    inspection_text = text + ("\n" + "\n".join(decoded_payloads) if decoded_payloads else "")
+    # 1B. Passive Windows Batch (.bat/.cmd) caret & %var:~i,n% slicing de-obfuscation
+    bat_normalized = ""
+    if extension.lower() in (".bat", ".cmd"):
+        norm_bat, bat_obf, bat_stats = _deobfuscate_batch(text)
+        if bat_obf:
+            bat_normalized = norm_bat
+            meta["bat_deobfuscation"] = bat_stats
+            meta["deobfuscated_preview"] = norm_bat[:500]
+            # Also decode any newly revealed PowerShell -EncodedCommand inside de-obfuscated batch
+            for m in PS_ENCODED_CMD_RE.finditer(norm_bat):
+                dec_ps = _try_decode_ps_b64(m.group(1))
+                if dec_ps and dec_ps[:500] not in decoded_payloads:
+                    decoded_payloads.append(dec_ps[:500])
+            if re.search(r"(?:powershell|cmd\.exe|mshta|certutil|bitsadmin|curl|http://|https://|vssadmin)", norm_bat, re.IGNORECASE):
+                findings.append(
+                    Finding(
+                        rule_id="SCRIPT_BAT_OBFUSCATION",
+                        engine="script",
+                        category="script_obfuscation",
+                        title="Obfuscated Windows Batch (.bat/.cmd) commands statically de-obfuscated",
+                        description=(
+                            "Batch script used caret escaping, variable slicing (%var:~i,n%), or dummy variable "
+                            "insertion to conceal shell/LOLBin commands or URLs."
+                        ),
+                        severity=RiskLevel.HIGH,
+                        score_delta=54,
+                        mitre_attack=["T1027", "T1059.003"],
+                        evidence={**bat_stats, "deobfuscated_preview": norm_bat[:240]},
+                    )
+                )
+
+    extra_parts = []
+    if decoded_payloads:
+        extra_parts.extend(decoded_payloads)
+    if bat_normalized:
+        extra_parts.append(bat_normalized)
+    if extra_parts:
+        meta["deobfuscated_text"] = "\n".join(extra_parts)[:32768]
+    inspection_text = text + ("\n" + "\n".join(extra_parts) if extra_parts else "")
 
     # 2. Pattern-based threat rules
     for rule in SCRIPT_RULES:

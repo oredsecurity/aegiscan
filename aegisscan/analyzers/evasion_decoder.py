@@ -11,6 +11,8 @@ Catches modern custom-compiled C/C++/Go/Rust implants that evade traditional has
 
 from __future__ import annotations
 
+import base64
+import gzip
 import re
 import struct
 import zlib
@@ -687,11 +689,227 @@ def decode_obfuscated_strings(
                     evidence={"xor_hits": xor_hits[:3]},
                 )
             )
+
+        # 3. Repeating Multi-Byte XOR Key-Invariant Crib Sweep (2, 3, 4, 6, 8 byte keys — O(N) zero brute-force!)
+        mb_cribs = (
+            b"VirtualAllocEx",
+            b"WriteProcessMemory",
+            b"CreateRemoteThread",
+            b"NtAllocateVirtualMemory",
+            b"powershell.exe",
+            b"This program cannot be run",
+            b"Invoke-Expression",
+            b"AmsiScanBuffer",
+            b"MiniDumpWriteDump",
+        )
+        active_cribs = [c for c in mb_cribs if c.lower() not in plain_low]
+        mb_hits: list[dict[str, Any]] = []
+        mb_buf = sample_bytes[: 128 * 1024]
+        if active_cribs and len(mb_buf) >= 32:
+            for klen in (2, 3, 4, 6, 8):
+                # Key-independent XOR differential: C[i]^C[i+k] == P[i]^P[i+k]
+                n_diff = len(mb_buf) - klen
+                if n_diff < 16:
+                    continue
+                diff_buf = (
+                    int.from_bytes(mb_buf[:-klen], "big") ^ int.from_bytes(mb_buf[klen:], "big")
+                ).to_bytes(n_diff, "big")
+                for crib in active_cribs:
+                    if len(crib) - klen < 8:
+                        continue
+                    crib_diff = bytes(crib[i] ^ crib[i + klen] for i in range(len(crib) - klen))
+                    pos = diff_buf.find(crib_diff)
+                    if pos < 0:
+                        continue
+                    # Recover repeating key aligned to pos
+                    raw_key = bytes(mb_buf[pos + j] ^ crib[j] for j in range(klen))
+                    # Skip trivial zero key or 1-byte repeating key (already handled by single-byte sweep)
+                    if all(b == 0 for b in raw_key) or len(set(raw_key)) == 1:
+                        continue
+                    # Decode surrounding 256-byte window aligned to pos
+                    win_start = max(0, pos - (klen * 12))
+                    # Keep alignment modulo klen relative to pos
+                    rem = (pos - win_start) % klen
+                    win_start += rem
+                    win_end = min(len(mb_buf), pos + len(crib) + 192)
+                    win_slice = mb_buf[win_start:win_end]
+                    dec_win = bytes(win_slice[i] ^ raw_key[i % klen] for i in range(len(win_slice)))
+                    if crib not in dec_win:
+                        continue
+                    extracted_mb = [
+                        r.decode("ascii", errors="ignore").strip()
+                        for r in _PRINTABLE_RUN_RE.findall(dec_win)
+                        if len(r) >= 6
+                    ]
+                    if extracted_mb:
+                        decoded_chunks.extend(r.encode("ascii", errors="ignore") for r in extracted_mb[:8])
+                        mb_hits.append(
+                            {
+                                "key_length": klen,
+                                "key_hex": raw_key.hex(),
+                                "matched_crib": crib.decode("ascii", errors="ignore"),
+                                "decoded_strings": extracted_mb[:6],
+                            }
+                        )
+                        if len(mb_hits) >= 3:
+                            break
+                if len(mb_hits) >= 3:
+                    break
+
+        if mb_hits:
+            meta["multibyte_xor_decoded"] = mb_hits
+            findings.append(
+                Finding(
+                    rule_id="EVASION_MULTIBYTE_XOR_PAYLOAD",
+                    engine="evasion",
+                    category="evasion",
+                    title=f"Multi-byte XOR obfuscated payload decoded ({mb_hits[0]['key_length']}-byte key 0x{mb_hits[0]['key_hex']})",
+                    description=(
+                        f"Key-invariant differential crib sweep recovered a {mb_hits[0]['key_length']}-byte repeating XOR key "
+                        f"concealing '{mb_hits[0]['matched_crib']}' and surrounding strings absent from plaintext."
+                    ),
+                    severity=RiskLevel.HIGH,
+                    score_delta=58,
+                    mitre_attack=["T1027", "T1140"],
+                    evidence={"multibyte_xor_hits": mb_hits[:3]},
+                )
+            )
+
+        # 4. Embedded Base64 / Base64+Gzip Payload Carver inside PE data/resources/overlay
+        b64_runs = re.findall(rb"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{64,8192}={0,2}(?![A-Za-z0-9+/=])", sample_bytes)
+        b64_hits: list[dict[str, Any]] = []
+        b64_threat_tokens = (
+            b"http://", b"https://", b"powershell", b"Invoke-Expression",
+            b"VirtualAlloc", b"WriteProcessMemory", b"cmd.exe", b"amsi.dll", b"WScript.Shell",
+        )
+        for cand in b64_runs[:25]:
+            try:
+                pad = b"=" * ((4 - len(cand) % 4) % 4)
+                dec = base64.b64decode(cand + pad, validate=False)
+                if len(dec) < 24:
+                    continue
+                is_gzip = False
+                if dec.startswith(b"\x1f\x8b\x08"):
+                    try:
+                        dec = gzip.decompress(dec)[: 256 * 1024]
+                        is_gzip = True
+                    except Exception:
+                        continue
+                has_pe = b"MZ" in dec[:4] and b"PE\x00\x00" in dec[:1024]
+                dec_low = dec.lower()
+                matched_toks = [t.decode("ascii") for t in b64_threat_tokens if t.lower() in dec_low]
+                if has_pe or matched_toks:
+                    decoded_chunks.append(dec[:8192])
+                    preview = dec[:180].decode("ascii", errors="ignore").strip()
+                    b64_hits.append(
+                        {
+                            "gzip_compressed": is_gzip,
+                            "contains_pe": has_pe,
+                            "decoded_bytes": len(dec),
+                            "matched_tokens": matched_toks[:6],
+                            "preview": preview[:140],
+                        }
+                    )
+                    if len(b64_hits) >= 4:
+                        break
+            except Exception:
+                continue
+
+        if b64_hits:
+            meta["base64_decoded_payloads"] = b64_hits
+            findings.append(
+                Finding(
+                    rule_id="EVASION_EMBEDDED_BASE64_PAYLOAD",
+                    engine="evasion",
+                    category="evasion",
+                    title=f"Embedded Base64{'/Gzip' if any(h['gzip_compressed'] for h in b64_hits) else ''} staged payload decoded ({len(b64_hits)})",
+                    description=(
+                        "Static carver decoded embedded Base64/Gzip data inside PE sections revealing hidden "
+                        "executables, C2 URLs, or execution commands."
+                    ),
+                    severity=RiskLevel.HIGH,
+                    score_delta=54,
+                    mitre_attack=["T1027", "T1140"],
+                    evidence={"decoded_payloads": b64_hits[:3]},
+                )
+            )
+
+        # 5. Static Cobalt Strike Beacon v3/v4 TLV Configuration Carver (XOR 0x2e / 0x69 / plaintext)
+        cs_cfg = _carve_cobalt_strike_config(raw_bytes[: 4 * 1024 * 1024])
+        if cs_cfg:
+            meta["cobalt_strike_config"] = cs_cfg
+            if cs_cfg.get("c2_server"):
+                decoded_chunks.append(f"http://{cs_cfg['c2_server']}".encode("ascii", errors="ignore"))
+            findings.append(
+                Finding(
+                    rule_id="EVASION_COBALT_STRIKE_CONFIG",
+                    engine="evasion",
+                    category="evasion",
+                    title=f"Cobalt Strike Beacon {cs_cfg.get('version', 'v3/v4')} configuration carved (XOR {cs_cfg.get('xor_key')})",
+                    description=(
+                        "Static TLV configuration carver located and decoded an embedded Cobalt Strike Beacon "
+                        "settings block (BeaconType/Port/Sleep/C2 Server/Watermark)."
+                    ),
+                    severity=RiskLevel.CRITICAL,
+                    score_delta=92,
+                    mitre_attack=["T1071.001", "T1027"],
+                    evidence=cs_cfg,
+                )
+            )
     finally:
         if own_pe and pe is not None:
             pe.close()
 
     return findings, meta, b"\n".join(decoded_chunks)
+
+
+def _carve_cobalt_strike_config(data: bytes) -> Optional[dict[str, Any]]:
+    """Statically carve Cobalt Strike Beacon v3 (XOR 0x69), v4 (XOR 0x2e), or plaintext TLV config blocks."""
+    if len(data) < 64:
+        return None
+    for label, xkey in (("v4", 0x2E), ("v3", 0x69), ("unencoded", 0x00)):
+        # Beacon TLV header: [00 01 00 01 00 02 <2B beacon_type> 00 02 00 01 00 02 <2B port>]
+        p1 = bytes(b ^ xkey for b in b"\x00\x01\x00\x01\x00\x02")
+        p2 = bytes(b ^ xkey for b in b"\x00\x02\x00\x01\x00\x02")
+        start = 0
+        while True:
+            idx = data.find(p1, start)
+            if idx < 0 or idx + 24 > len(data):
+                break
+            start = idx + 2
+            if data[idx + 8 : idx + 14] != p2:
+                continue
+            blob = data[idx : min(len(data), idx + 4096)]
+            dec = blob if xkey == 0 else bytes(b ^ xkey for b in blob)
+            # Parse TLV entries: setting_id (2B BE), data_type (2B BE: 1=short, 2=int, 3=bytes), length (2B BE)
+            off = 0
+            parsed: dict[str, Any] = {"version": label, "xor_key": f"0x{xkey:02x}", "offset": hex(idx)}
+            valid_entries = 0
+            while off + 6 <= len(dec) and valid_entries < 40:
+                sid, dtype, dlen = struct.unpack_from(">HHH", dec, off)
+                if sid == 0 and dtype == 0:
+                    break
+                if dtype not in (1, 2, 3) or dlen > 1024 or off + 6 + dlen > len(dec):
+                    break
+                val_raw = dec[off + 6 : off + 6 + dlen]
+                off += 6 + dlen
+                valid_entries += 1
+                if sid == 1 and dlen == 2:
+                    parsed["beacon_type"] = struct.unpack(">H", val_raw)[0]
+                elif sid == 2 and dlen == 2:
+                    parsed["port"] = struct.unpack(">H", val_raw)[0]
+                elif sid == 3 and dlen == 4:
+                    parsed["sleep_ms"] = struct.unpack(">I", val_raw)[0]
+                elif sid == 8:
+                    parsed["c2_server"] = val_raw.split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
+                elif sid == 9:
+                    parsed["user_agent"] = val_raw.split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
+                elif sid == 37 and dlen == 4:
+                    parsed["watermark"] = struct.unpack(">I", val_raw)[0]
+            if valid_entries >= 3 and ("port" in parsed or "c2_server" in parsed):
+                parsed["tlv_entries_parsed"] = valid_entries
+                return parsed
+    return None
 
 
 # Go & Rust static forensic metadata extraction

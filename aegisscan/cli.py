@@ -17,15 +17,23 @@ from rich.table import Table
 from . import __version__
 from .analyzers.defender_bridge import locate_mpcmdrun
 from .analyzers.disasm_capa import run_deep_binary_analysis
-from .analyzers.emulator_unpacker import run_emulation_and_unpacking
+from .analyzers.emulator_unpacker import get_unicorn_plugin_status, run_emulation_and_unpacking
 from .analyzers.yara_engine import compile_ruleset
 from .config import DEFAULT_DB_PATH, DEFAULT_RULES_DIR
 from .db import ScanDatabase
 from .engine import ScanOrchestrator, analyze_single_file
+from .mcp_server import get_mcp_client_config, run_mcp_stdio_server
 from .models import BlocklistEntry, ScanConfig, ScanProfile
 from .realtime_guard import run_host_forensic_audit
 from .reporting import export_csv, export_html, export_json, export_sarif
-from .rules_manager import import_yara_zip_bytes, save_custom_yara_rule, sync_capa_rules, sync_yara_forge_core
+from .rules_manager import (
+    import_yara_zip_bytes,
+    install_unicorn_plugin,
+    save_custom_yara_rule,
+    sync_capa_rules,
+    sync_yara_forge_core,
+    uninstall_unicorn_plugin,
+)
 
 app = typer.Typer(
     name="aegiscan",
@@ -408,6 +416,92 @@ def host_audit_cmd() -> None:
         f"[bold cyan]AegiScan by ORED Security[/bold cyan] — Read-Only Host Audit ({rep['duration_ms']} ms)\n"
         f"Autoruns checked: {len(rep['autoruns'])} ({rep['autorun_suspicious_count']} suspicious) | "
         f"Active processes checked: {len(rep['processes'])} ({rep['process_suspicious_count']} suspicious)"
+    )
+
+
+@app.command(name="plugin-status")
+def plugin_status_cmd() -> None:
+    """Show availability and mode of optional external plugins (Unicorn GPLv2 CPU Emulator)."""
+    st = get_unicorn_plugin_status()
+    console.print(
+        Panel.fit(
+            f"[bold cyan]AegiScan Optional Plugins[/bold cyan]\n"
+            f"Unicorn CPU Emulator: {'[green]AVAILABLE[/green]' if st['available'] else '[yellow]NOT INSTALLED[/yellow]'} "
+            f"(mode: [bold]{st['mode']}[/bold])\n"
+            f"License: {st['license']}\n"
+            f"Plugin Path: {st['plugin_path'] or 'Not installed (install dir: ' + st['install_dir'] + ')'}\n"
+            f"Pinned SHA-256: {st['pinned_sha256']}",
+            border_style="cyan",
+        )
+    )
+
+
+@app.command(name="plugin-install")
+def plugin_install_cmd(
+    plugin_name: str = typer.Argument("unicorn", help="Optional plugin name: 'unicorn' (GPLv2 CPU emulator)."),
+    local_file: Optional[Path] = typer.Option(None, "--file", "-f", help="Offline local aegiscan-unicorn-win64.zip archive."),
+    skip_sha256: bool = typer.Option(False, "--skip-sha256", help="Skip pinned SHA-256 check (custom/dev builds only)."),
+) -> None:
+    """Explicit opt-in installer for optional external plugins with SHA-256 verification."""
+    if plugin_name.lower() != "unicorn":
+        console.print("[red]Unknown plugin. Supported optional plugin: 'unicorn'[/red]")
+        raise typer.Exit(code=1)
+    try:
+        if local_file is not None:
+            if not local_file.is_file():
+                console.print(f"[red]File not found: {local_file}[/red]")
+                raise typer.Exit(code=1)
+            res = install_unicorn_plugin(local_zip_bytes=local_file.read_bytes(), verify_sha256=not skip_sha256)
+        else:
+            console.print("[cyan]Downloading & SHA-256 verifying optional GPLv2 Unicorn plugin...[/cyan]")
+            res = install_unicorn_plugin(verify_sha256=not skip_sha256)
+        console.print(
+            f"[green]Installed Unicorn plugin v{res['version_info'].get('plugin_version')} "
+            f"(Unicorn {res['version_info'].get('unicorn_version')}) -> {res['plugin_path']}[/green]"
+        )
+    except Exception as exc:
+        console.print(f"[bold red]Plugin installation failed:[/bold red] {exc}")
+        raise typer.Exit(code=1)
+
+
+@app.command(name="plugin-uninstall")
+def plugin_uninstall_cmd(
+    plugin_name: str = typer.Argument("unicorn", help="Optional plugin name: 'unicorn'."),
+) -> None:
+    """Uninstall an optional locally installed plugin."""
+    if plugin_name.lower() != "unicorn":
+        console.print("[red]Unknown plugin. Supported optional plugin: 'unicorn'[/red]")
+        raise typer.Exit(code=1)
+    res = uninstall_unicorn_plugin()
+    console.print("[green]Unicorn plugin removed.[/green]" if res["uninstalled"] else "[yellow]No local Unicorn plugin was installed.[/yellow]")
+
+
+@app.command(name="mcp")
+def mcp_cmd() -> None:
+    """Start AegiScan's read-only Model Context Protocol (MCP) stdio server for AI assistants."""
+    run_mcp_stdio_server()
+
+
+@app.command(name="mcp-config")
+def mcp_config_cmd(
+    as_json: bool = typer.Option(False, "--json", help="Print raw mcpServers JSON snippet only."),
+) -> None:
+    """Print the ready-to-paste MCP client configuration and AI system prompt for Claude/Cursor/Antigravity."""
+    cfg = get_mcp_client_config()
+    if as_json:
+        print(json.dumps(cfg["mcp_servers_json"], indent=2))
+        return
+    console.print(
+        Panel.fit(
+            f"[bold cyan]AegiScan v{__version__} MCP Server (AI Agent Integration)[/bold cyan]\n"
+            f"Transport: stdio (JSON-RPC 2.0) | Strictly Read-Only & 100% Offline\n"
+            f"Tools Exposed: {len(cfg['tools'])} | Prompt Templates: {len(cfg['prompts'])} | Resources: {len(cfg['resources'])}\n\n"
+            f"[bold]Paste into Claude Desktop / Cursor / Antigravity / Windsurf MCP config:[/bold]\n"
+            f"{json.dumps(cfg['mcp_servers_json'], indent=2)}\n\n"
+            f"[bold]Recommended AI Agent Rule / System Prompt:[/bold]\n"
+            f"{cfg['recommended_ai_prompt']}",
+            border_style="cyan",
+        )
     )
 
 

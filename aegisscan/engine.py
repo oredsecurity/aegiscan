@@ -21,7 +21,7 @@ from .analyzers.ast_code_analyzer import (
 )
 from .analyzers.authenticode import verify_authenticode
 from .analyzers.defender_bridge import scan_with_defender
-from .analyzers.document_analyzer import analyze_lnk, analyze_office_document, analyze_pdf
+from .analyzers.document_analyzer import analyze_lnk, analyze_msi, analyze_office_document, analyze_pdf
 from .analyzers.dotnet_analyzer import analyze_dotnet
 from .analyzers.elf_macho_analyzer import analyze_elf_or_macho
 from .analyzers.emulator_unpacker import run_emulation_and_unpacking
@@ -393,7 +393,17 @@ def analyze_single_file(
             if magic.category == FileCategory.SCRIPT:
                 s_findings, s_meta = analyze_script(script_bytes, ext)
                 findings.extend(s_findings)
+                deobf_text = s_meta.pop("deobfuscated_text", "")
                 metadata["script"] = s_meta
+                if deobf_text:
+                    deobf_bytes = deobf_text.encode("utf-8", errors="ignore")
+                    extra_ioc_bytes = (extra_ioc_bytes + b"\n" + deobf_bytes) if extra_ioc_bytes else deobf_bytes
+                    if yara_rules is not None:
+                        seen_y = {f.rule_id for f in findings}
+                        for yf in scan_bytes_yara(yara_rules, deobf_bytes, context_label="deobfuscated script"):
+                            if yf.rule_id not in seen_y:
+                                seen_y.add(yf.rule_id)
+                                findings.append(yf)
                 if ext in (".py", ".pyw") or magic.magic_type == "script/python":
                     ast_findings, ast_meta = analyze_python_ast(script_bytes, file_name=path.name)
                     findings.extend(ast_findings)
@@ -417,6 +427,17 @@ def analyze_single_file(
         doc_findings, doc_meta = analyze_office_document(path, magic.magic_type)
         findings.extend(doc_findings)
         metadata["office"] = doc_meta
+    elif magic.magic_type == "application/x-msi":
+        try:
+            msi_bytes = read_bounded(path, 8 * 1024 * 1024)
+            msi_findings, msi_meta = analyze_msi(path, raw_bytes=msi_bytes)
+            findings.extend(msi_findings)
+            metadata["msi"] = msi_meta
+            if config.verify_signatures:
+                signature, auth_findings = verify_authenticode(path)
+                findings.extend(auth_findings)
+        except OSError:
+            pass
     elif magic.magic_type == "application/x-ms-shortcut":
         try:
             lnk_bytes = read_bounded(path, SafetyLimits.MAX_LNK_BYTES)

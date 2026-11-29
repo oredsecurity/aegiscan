@@ -14,6 +14,7 @@
    - **Memory-Safe Pattern Engine:** Pattern matching runs on VirusTotal's Rust-based `yara-x` engine with per-file byte limits and timeouts.
    - **Auto-Defanged IOCs:** All extracted URLs and IP addresses are defanged (`hxxps://`, `[.]`) in UI views and exported reports to prevent accidental analyst clicks.
 6. **Auditability & Chain of Custody:** Every scan records the AegiScan version, scan profile, ruleset SHA-256 manifest, timestamps, and per-file SHA-256 digests. Exports support OASIS **SARIF 2.1.0**, JSON, CSV, and self-contained zero-CDN offline HTML.
+7. **AI Agent / MCP Server Isolation:** The built-in `aegiscan mcp` server communicates strictly over private `stdio` pipes with zero network sockets, exposes strictly read-only offline tools (never mutating, executing, or uploading files), and attaches an explicit untrusted-evidence notice to all file-derived tool outputs to mitigate prompt injection.
 
 ## Reporting a Vulnerability
 

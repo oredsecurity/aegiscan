@@ -4,9 +4,7 @@ import {
   CloudDownload,
   Cpu,
   FileCode,
-  Lock,
   Plus,
-  ShieldCheck,
   Trash2,
   Upload,
   XCircle,
@@ -167,26 +165,7 @@ export const RulesAndTrustView: React.FC<Props> = ({ status }) => {
   }
 
   return (
-    <div className="space-y-6">
-      {/* Trust Invariants */}
-      <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/15 p-6">
-        <div className="flex items-center gap-2.5 mb-3">
-          <ShieldCheck className="w-5 h-5 text-emerald-400" />
-          <h2 className="text-base font-semibold text-white">Security &amp; Trust Guarantees</h2>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-slate-200">
-          {(status?.trust_invariants || []).map((inv, idx) => (
-            <div
-              key={idx}
-              className="flex items-start gap-2.5 rounded-xl border border-emerald-500/20 bg-slate-950/50 p-3"
-            >
-              <Lock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              <span>{inv}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-
+    <div className="max-w-6xl mx-auto space-y-6">
       {banner && (
         <div
           className={`rounded-xl border px-4 py-3 text-xs ${
@@ -199,9 +178,9 @@ export const RulesAndTrustView: React.FC<Props> = ({ status }) => {
         </div>
       )}
 
-      {/* Community YARA & Mandiant capa Sync / Import Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-2xl border border-slate-800 bg-[#0d1424] p-5 space-y-3">
+      {/* Community YARA & Mandiant capa Sync Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="rounded-2xl surface-card p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-white flex items-center gap-2">
               <CloudDownload className="w-4 h-4 text-cyan-400" />
@@ -238,7 +217,7 @@ export const RulesAndTrustView: React.FC<Props> = ({ status }) => {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-800 bg-[#0d1424] p-5 space-y-3">
+        <div className="rounded-2xl surface-card p-5 space-y-3">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-white flex items-center gap-2">
               <Cpu className="w-4 h-4 text-indigo-400" />
@@ -269,7 +248,7 @@ export const RulesAndTrustView: React.FC<Props> = ({ status }) => {
       </div>
 
       {/* YARA-X Ruleset Manifest & Custom Rule Editor */}
-      <div className="rounded-2xl border border-slate-800 bg-[#0d1424] p-6 space-y-4">
+      <div className="rounded-2xl surface-card p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-white flex items-center gap-2">
@@ -370,13 +349,13 @@ export const RulesAndTrustView: React.FC<Props> = ({ status }) => {
                     {rf.is_community && rf.community_rel ? (
                       <button
                         onClick={() => handleDeleteCommunity(rf.community_rel!)}
-                        className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-red-950/40"
-                        title="Delete community rule file"
+                        className="p-1 rounded text-slate-400 hover:text-red-400 hover:bg-slate-800"
+                        title="Delete community rule"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     ) : (
-                      <span className="text-slate-600">—</span>
+                      <span className="text-[10px] text-slate-600">Core</span>
                     )}
                   </td>
                 </tr>

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aegiscan"
-version = "2.1.0"
+version = "2.2.0"
 description = "AegiScan by ORED Security — Local-first, read-only static malware triage, disassembly, CPU emulation & folder monitoring for large directories."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"

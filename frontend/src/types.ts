@@ -9,6 +9,20 @@ export interface ProfileMeta {
   max_yara_scan_mb: number
 }
 
+export interface UnicornPluginStatus {
+  available: boolean
+  mode: 'subprocess_plugin' | 'python_native' | 'not_installed'
+  plugin_installed: boolean
+  plugin_path: string | null
+  python_native_available: boolean
+  plugin_version: string
+  asset_name: string
+  pinned_sha256: string
+  download_url: string
+  license: string
+  install_dir: string
+}
+
 export interface SystemStatus {
   app_name: string
   vendor?: string
@@ -28,6 +42,7 @@ export interface SystemStatus {
   capstone_available?: boolean
   capa_available?: boolean
   unicorn_available?: boolean
+  unicorn_plugin?: UnicornPluginStatus
   ml_classifier_available?: boolean
   guard_running?: boolean
   guard_watched_count?: number
@@ -194,6 +209,7 @@ export interface RulesResponse {
     synced_rules_count: number
     synced_rules_dir: string
   }
+  unicorn_plugin?: UnicornPluginStatus
 }
 
 export interface AllowlistEntry {

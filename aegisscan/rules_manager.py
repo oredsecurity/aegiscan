@@ -18,6 +18,11 @@ from typing import Any
 import httpx
 import yara_x
 
+from .analyzers.emulator_unpacker import (
+    UNICORN_PLUGIN_DEFAULT_URL,
+    UNICORN_PLUGIN_PINNED_SHA256,
+    get_unicorn_plugin_status,
+)
 from .analyzers.yara_engine import compile_ruleset
 from .config import DEFAULT_DATA_DIR, DEFAULT_RULES_DIR
 from .safety import has_path_traversal
@@ -25,6 +30,7 @@ from .safety import has_path_traversal
 COMMUNITY_RULES_DIR = DEFAULT_RULES_DIR / "community"
 CAPA_CUSTOM_RULES_DIR = DEFAULT_DATA_DIR / "capa-rules"
 CAPA_BUILTIN_RULES_DIR = DEFAULT_RULES_DIR / "capa"
+UNICORN_PLUGIN_DIR = DEFAULT_DATA_DIR / "plugins" / "unicorn"
 
 SAFE_PACK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -244,4 +250,124 @@ def get_rules_inventory() -> dict[str, Any]:
             "synced_rules_count": synced_capa,
             "synced_rules_dir": str(CAPA_CUSTOM_RULES_DIR),
         },
+        "unicorn_plugin": get_unicorn_plugin_status(),
     }
+
+
+def install_unicorn_plugin(
+    local_zip_bytes: bytes | None = None,
+    download_url: str | None = None,
+    expected_sha256: str | None = UNICORN_PLUGIN_PINNED_SHA256,
+    verify_sha256: bool = True,
+    timeout: float = 90.0,
+) -> dict[str, Any]:
+    """Explicit opt-in installation of the optional GPLv2 Unicorn subprocess plugin with SHA-256 verification."""
+    import json
+    import os
+    import subprocess
+
+    if local_zip_bytes is None:
+        url = download_url or UNICORN_PLUGIN_DEFAULT_URL
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+            resp = client.get(url, headers={"User-Agent": "AegiScan/2.2"})
+            resp.raise_for_status()
+            zip_bytes = resp.content
+    else:
+        zip_bytes = local_zip_bytes
+        url = "local_upload"
+
+    actual_sha = hashlib.sha256(zip_bytes).hexdigest()
+    if verify_sha256 and expected_sha256:
+        if actual_sha.lower() != expected_sha256.strip().lower():
+            raise ValueError(
+                f"SHA-256 verification failed for Unicorn plugin archive! "
+                f"Expected {expected_sha256}, got {actual_sha}."
+            )
+
+    # Validate archive safety before modifying destination directory
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        infos = zf.infolist()
+        if not infos:
+            raise ValueError("Uploaded plugin ZIP archive is empty.")
+        has_exe = False
+        total_uncompressed = 0
+        for info in infos:
+            if has_path_traversal(info.filename):
+                raise ValueError(f"Blocked unsafe path traversal entry in plugin archive: {info.filename}")
+            total_uncompressed += info.file_size
+            if total_uncompressed > 250 * 1024 * 1024:
+                raise ValueError("Plugin archive exceeds 250 MB safety cap.")
+            if Path(info.filename).name.lower() in ("aegiscan-unicorn.exe", "aegiscan-unicorn"):
+                has_exe = True
+        if not has_exe:
+            raise ValueError("Archive does not contain aegiscan-unicorn.exe.")
+
+        if UNICORN_PLUGIN_DIR.exists():
+            shutil.rmtree(UNICORN_PLUGIN_DIR)
+        UNICORN_PLUGIN_DIR.mkdir(parents=True, exist_ok=True)
+        root_resolved = UNICORN_PLUGIN_DIR.resolve()
+
+        # Strip optional single top-level wrapper folder (e.g. aegiscan-unicorn-win64/) if present
+        top_names = {i.filename.replace("\\", "/").split("/", 1)[0] for i in infos if i.filename.strip("/")}
+        strip_prefix = (
+            next(iter(top_names)) + "/"
+            if len(top_names) == 1 and all("/" in i.filename.replace("\\", "/") for i in infos if not i.is_dir())
+            else ""
+        )
+
+        extracted_count = 0
+        for info in infos:
+            if info.is_dir():
+                continue
+            rel = info.filename.replace("\\", "/")
+            if strip_prefix and rel.startswith(strip_prefix):
+                rel = rel[len(strip_prefix) :]
+            if not rel or has_path_traversal(rel):
+                continue
+            dest = (UNICORN_PLUGIN_DIR / rel).resolve()
+            if root_resolved not in dest.parents and dest != root_resolved:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(zf.read(info))
+            extracted_count += 1
+
+    # Verify newly installed helper responds cleanly to --version
+    exe_path = UNICORN_PLUGIN_DIR / "aegiscan-unicorn.exe"
+    if not exe_path.is_file():
+        exe_path = UNICORN_PLUGIN_DIR / "aegiscan-unicorn"
+    if not exe_path.is_file():
+        raise RuntimeError("Plugin extraction completed but aegiscan-unicorn executable was not found.")
+
+    proc = subprocess.run(
+        [str(exe_path), "--version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+        creationflags=0x08000000 if os.name == "nt" else 0,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"Installed Unicorn plugin failed self-check (exit code {proc.returncode}).")
+    version_meta = json.loads(proc.stdout.strip())
+
+    return {
+        "installed": True,
+        "source": url,
+        "sha256": actual_sha,
+        "sha256_verified": bool(verify_sha256 and expected_sha256),
+        "files_extracted": extracted_count,
+        "install_dir": str(UNICORN_PLUGIN_DIR),
+        "plugin_path": str(exe_path),
+        "version_info": version_meta,
+        "status": get_unicorn_plugin_status(),
+    }
+
+
+def uninstall_unicorn_plugin() -> dict[str, Any]:
+    """Remove the locally installed optional GPLv2 Unicorn subprocess plugin."""
+    removed = False
+    if UNICORN_PLUGIN_DIR.exists():
+        shutil.rmtree(UNICORN_PLUGIN_DIR)
+        removed = True
+    return {"uninstalled": removed, "status": get_unicorn_plugin_status()}

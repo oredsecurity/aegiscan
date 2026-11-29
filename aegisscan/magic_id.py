@@ -110,11 +110,12 @@ def _detect_script_content(header: bytes, ext: str) -> Optional[MagicResult]:
         return MagicResult("script/hta", FileCategory.SCRIPT, "HTML Application (HTA)")
     if ext in SCRIPT_EXTENSIONS:
         return MagicResult(f"script/{ext.lstrip('.')}", FileCategory.SCRIPT, f"Script source ({ext})")
-    if lower.startswith(("<!doctype html", "<html", "<svg", "<?xml")):
+    if lower.startswith(("<!doctype html", "<html", "<svg", "<?xml")) or ext in {".svg", ".htm", ".html"}:
         if ext in {".hta", ".sct", ".wsf"}:
             return MagicResult(f"script/{ext.lstrip('.')}", FileCategory.SCRIPT, f"XML/HTML script ({ext})")
-        if "<script" in lower and ext in {".svg", ".htm", ".html"}:
-            return MagicResult("script/html", FileCategory.SCRIPT, "HTML/SVG with script tag")
+        full_hdr_low = header.decode("utf-8", errors="ignore").lower()
+        if ("<script" in full_hdr_low or "onload=" in full_hdr_low or "msSaveOrOpenBlob".lower() in full_hdr_low) and ext in {".svg", ".htm", ".html"}:
+            return MagicResult("script/svg" if ext == ".svg" else "script/html", FileCategory.SCRIPT, "HTML/SVG with active script")
     return MagicResult("text/plain", FileCategory.TEXT, "Plain text")
 
 

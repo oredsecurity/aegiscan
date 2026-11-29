@@ -14,7 +14,12 @@ Capabilities:
 
 from __future__ import annotations
 
+import base64
+import json
+import os
+import shutil
 import struct
+import subprocess
 import time
 import zlib
 from pathlib import Path
@@ -22,9 +27,212 @@ from typing import Any, Optional
 
 import pefile
 
+from ..config import DEFAULT_DATA_DIR, PROJECT_ROOT
 from ..models import Finding, RiskLevel
 from .strings_ioc import extract_iocs_from_bytes
 from .yara_engine import scan_bytes_yara
+
+UNICORN_PLUGIN_VERSION = "1.0.0"
+UNICORN_PLUGIN_ASSET_NAME = "aegiscan-unicorn-win64.zip"
+UNICORN_PLUGIN_PINNED_SHA256 = "6e9f49044a910dea1bcd0a7a809f4c9363dfaef522750dea976a61e1ca9793a3"
+UNICORN_PLUGIN_DEFAULT_URL = (
+    "https://github.com/oredsecurity/aegiscan/releases/download/v2.2.0/aegiscan-unicorn-win64.zip"
+)
+
+
+def locate_unicorn_plugin() -> Optional[Path]:
+    """Locate optional external GPLv2 Unicorn subprocess helper binary (strict process boundary)."""
+    env_override = os.environ.get("AEGISCAN_UNICORN_PLUGIN", "").strip()
+    if env_override:
+        ep = Path(env_override)
+        if ep.is_file():
+            return ep
+
+    exe_names = ("aegiscan-unicorn.exe", "aegiscan-unicorn")
+    search_dirs = [
+        PROJECT_ROOT / "plugins" / "unicorn",
+        PROJECT_ROOT / "plugins",
+        DEFAULT_DATA_DIR / "plugins" / "unicorn",
+        DEFAULT_DATA_DIR / "plugins",
+    ]
+    for d in search_dirs:
+        for nm in exe_names:
+            cand = d / nm
+            if cand.is_file():
+                return cand
+
+    for nm in exe_names:
+        found = shutil.which(nm)
+        if found:
+            return Path(found)
+    return None
+
+
+def get_unicorn_plugin_status() -> dict[str, Any]:
+    """Return current availability and mode of optional Unicorn CPU emulation."""
+    plugin_path = locate_unicorn_plugin()
+    py_native = False
+    try:
+        import unicorn  # noqa: F401
+
+        py_native = True
+    except ImportError:
+        py_native = False
+
+    if plugin_path is not None:
+        mode = "subprocess_plugin"
+    elif py_native:
+        mode = "python_native"
+    else:
+        mode = "not_installed"
+
+    return {
+        "available": plugin_path is not None or py_native,
+        "mode": mode,
+        "plugin_installed": plugin_path is not None,
+        "plugin_path": str(plugin_path) if plugin_path else None,
+        "python_native_available": py_native,
+        "plugin_version": UNICORN_PLUGIN_VERSION,
+        "asset_name": UNICORN_PLUGIN_ASSET_NAME,
+        "pinned_sha256": UNICORN_PLUGIN_PINNED_SHA256,
+        "download_url": UNICORN_PLUGIN_DEFAULT_URL,
+        "license": "GPL-2.0-only (optional separate subprocess plugin)",
+        "install_dir": str(DEFAULT_DATA_DIR / "plugins" / "unicorn"),
+    }
+
+
+def _finalize_emulation_findings(
+    report: dict[str, Any],
+    unpacked_bytes: bytes,
+    yara_rules: Any,
+) -> list[Finding]:
+    """Build standardized AegiScan findings and YARA/IOC scans from emulated RAM output."""
+    findings: list[Finding] = []
+    if unpacked_bytes:
+        if b"MZ" in unpacked_bytes and b"PE\x00\x00" in unpacked_bytes:
+            report["unpacked_pe_found"] = True
+            findings.append(
+                Finding(
+                    rule_id="EMU_UNPACKED_PE_IN_MEMORY",
+                    engine="emulator",
+                    category="pe_capabilities",
+                    title="CPU Emulator unpacked a hidden PE executable in isolated RAM",
+                    description=(
+                        "Isolated Unicorn CPU emulation observed this binary writing/decrypting a new "
+                        "Windows PE executable (MZ/PE) directly in memory — a definitive packer/crypter behavior."
+                    ),
+                    severity=RiskLevel.CRITICAL,
+                    score_delta=78,
+                    mitre_attack=["T1027.002", "T1620"],
+                    evidence={
+                        "instructions_executed": report.get("instructions_executed", 0),
+                        "written_bytes": report.get("written_bytes_total", 0),
+                        "mode": report.get("mode", "unknown"),
+                    },
+                )
+            )
+
+        if yara_rules is not None:
+            ram_yara = scan_bytes_yara(yara_rules, unpacked_bytes, context_label="emulated_ram_dump")
+            if ram_yara:
+                report["unpacked_yara_hits"] = [f.rule_id for f in ram_yara]
+                findings.extend(ram_yara)
+
+        ram_iocs = extract_iocs_from_bytes(unpacked_bytes, max_iocs=20)
+        if ram_iocs:
+            report["unpacked_iocs"] = [i.model_dump() for i in ram_iocs]
+
+    if report.get("oep_jump_detected"):
+        findings.append(
+            Finding(
+                rule_id="EMU_SELF_MODIFYING_OEP_JUMP",
+                engine="emulator",
+                category="pe_capabilities",
+                title="CPU Emulator detected self-modifying code execution (OEP / unpacked stub jump)",
+                description=(
+                    "Emulated CPU wrote instructions to memory and then transferred execution into that "
+                    "dynamically generated memory — classic runtime unpacker or self-decrypting shellcode behavior."
+                ),
+                severity=RiskLevel.HIGH,
+                score_delta=58,
+                mitre_attack=["T1027.002"],
+                evidence={
+                    "instructions_executed": report.get("instructions_executed", 0),
+                    "written_bytes": report.get("written_bytes_total", 0),
+                    "api_trace_sample": (report.get("api_trace") or [])[:15],
+                    "mode": report.get("mode", "unknown"),
+                },
+            )
+        )
+
+    return findings
+
+
+def _emulate_via_subprocess_plugin(
+    plugin_exe: Path,
+    file_path: Path,
+    yara_rules: Any = None,
+    max_instructions: int = 25000,
+    timeout_us: int = 2_000_000,
+) -> tuple[list[Finding], dict[str, Any]]:
+    """Invoke the optional GPLv2 aegiscan-unicorn helper binary over JSON stdout (arm's-length process boundary)."""
+    report: dict[str, Any] = {
+        "available": True,
+        "mode": "subprocess_plugin",
+        "plugin_path": str(plugin_exe),
+        "emulated": False,
+        "instructions_executed": 0,
+        "api_trace": [],
+        "self_modifying_detected": False,
+        "oep_jump_detected": False,
+        "written_bytes_total": 0,
+        "unpacked_pe_found": False,
+        "unpacked_yara_hits": [],
+        "unpacked_iocs": [],
+    }
+    try:
+        proc = subprocess.run(
+            [
+                str(plugin_exe),
+                "--file",
+                str(file_path),
+                "--max-insns",
+                str(max_instructions),
+                "--timeout-us",
+                str(timeout_us),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=0x08000000 if os.name == "nt" else 0,  # CREATE_NO_WINDOW
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            report["error"] = f"Unicorn plugin exited with code {proc.returncode}"
+            return [], report
+        payload = json.loads(proc.stdout.strip())
+    except subprocess.TimeoutExpired:
+        report["error"] = "Unicorn subprocess plugin timed out (15s cap)"
+        return [], report
+    except Exception as exc:
+        report["error"] = f"Unicorn subprocess plugin error: {exc}"
+        return [], report
+
+    dump_b64 = payload.pop("unpacked_dump_b64", "") or ""
+    report.update(payload)
+    report["mode"] = "subprocess_plugin"
+    report["plugin_path"] = str(plugin_exe)
+
+    unpacked_bytes = b""
+    if dump_b64:
+        try:
+            unpacked_bytes = base64.b64decode(dump_b64)
+        except Exception:
+            unpacked_bytes = b""
+
+    findings = _finalize_emulation_findings(report, unpacked_bytes, yara_rules)
+    return findings, report
 
 PYINSTALLER_COOKIE = b"MEI\x0c\x0b\x0a\x0b\x0e"
 XOR_TARGET_TOKENS = [
@@ -172,10 +380,25 @@ def emulate_pe_in_unicorn(
     max_instructions: int = 25000,
     timeout_us: int = 2_000_000,
 ) -> tuple[list[Finding], dict[str, Any]]:
-    """Safely emulate x86 / x86-64 PE entry-point execution inside an isolated Unicorn CPU VM."""
+    """Safely emulate x86 / x86-64 PE entry-point execution inside an isolated Unicorn CPU VM.
+
+    Prefers the external GPLv2 subprocess helper plugin (`aegiscan-unicorn.exe`) when present
+    for license separation and crash isolation; falls back to in-process Python `unicorn` if installed.
+    """
+    plugin_exe = locate_unicorn_plugin()
+    if plugin_exe is not None and file_path.is_file():
+        return _emulate_via_subprocess_plugin(
+            plugin_exe,
+            file_path,
+            yara_rules=yara_rules,
+            max_instructions=max_instructions,
+            timeout_us=timeout_us,
+        )
+
     findings: list[Finding] = []
     report: dict[str, Any] = {
         "available": False,
+        "mode": "not_installed",
         "emulated": False,
         "instructions_executed": 0,
         "api_trace": [],
@@ -210,10 +433,15 @@ def emulate_pe_in_unicorn(
             UC_X86_REG_RSP,
         )
     except ImportError:
-        report["error"] = "Optional Unicorn CPU emulator not installed. Install with: pip install 'aegiscan[emulator]'"
+        report["error"] = (
+            "Optional Unicorn CPU Emulation plugin (GPLv2) is not installed. "
+            "Install in one click under AI & Plugins, or run: aegiscan plugin-install unicorn"
+        )
+        report["plugin_installable"] = True
         return findings, report
 
     report["available"] = True
+    report["mode"] = "python_native"
     data = raw_bytes if raw_bytes is not None else file_path.read_bytes()
     if len(data) > 64 * 1024 * 1024:
         report["skipped"] = "Binary exceeds 64 MB emulation mapping cap"

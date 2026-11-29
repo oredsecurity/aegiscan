@@ -82,6 +82,26 @@ export const api = {
     run_disasm_capa: boolean
     run_defender: boolean
   }) => req<FileResultRow>('/api/lab/analyze', { method: 'POST', body: JSON.stringify(payload) }),
+  uploadDeepLab: async (
+    file: File,
+    opts: { run_emulation: boolean; run_disasm_capa: boolean; run_defender: boolean },
+  ) => {
+    const qs = new URLSearchParams({
+      filename: file.name || 'uploaded_sample.bin',
+      run_emulation: String(opts.run_emulation),
+      run_disasm_capa: String(opts.run_disasm_capa),
+      run_defender: String(opts.run_defender),
+    })
+    const res = await fetch(`/api/lab/upload?${qs.toString()}`, {
+      method: 'POST',
+      body: file,
+    })
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}))
+      throw new Error(body?.detail || `HTTP ${res.status}`)
+    }
+    return (await res.json()) as FileResultRow
+  },
   runThreatIntel: (fileId: number, provider: 'malwarebazaar' | 'virustotal', vtKey?: string) =>
     req<Record<string, unknown>>(`/api/files/${fileId}/threat-intel`, {
       method: 'POST',
@@ -115,6 +135,23 @@ export const api = {
   },
   syncYaraForge: () => req<Record<string, unknown>>('/api/rules/sync/yara-forge', { method: 'POST' }),
   syncCapaRules: () => req<Record<string, unknown>>('/api/rules/sync/capa', { method: 'POST' }),
+  // Optional GPLv2 Unicorn subprocess plugin
+  getUnicornPluginStatus: () => req<Record<string, unknown>>('/api/plugins/unicorn'),
+  installUnicornPlugin: () => req<Record<string, unknown>>('/api/plugins/unicorn/install', { method: 'POST' }),
+  importUnicornPluginZip: async (file: File) => {
+    const res = await fetch('/api/plugins/unicorn/import-zip?verify_sha256=true', {
+      method: 'POST',
+      body: file,
+    })
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}))
+      throw new Error(body?.detail || `HTTP ${res.status}`)
+    }
+    return (await res.json()) as Record<string, unknown>
+  },
+  uninstallUnicornPlugin: () => req<Record<string, unknown>>('/api/plugins/unicorn', { method: 'DELETE' }),
+  // Native MCP Server (AI Agent Integration)
+  getMcpConfig: () => req<Record<string, unknown>>('/api/mcp/config'),
   // Live Guard & Host Audit
   getGuardStatus: () => req<GuardStatus>('/api/guard/status'),
   startGuard: (dirs: string[], enable_defender: boolean) =>

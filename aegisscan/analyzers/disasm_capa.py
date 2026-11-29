@@ -10,6 +10,7 @@ Runs strictly passively on selected/suspicious binaries (never executes code):
 
 from __future__ import annotations
 
+import gc
 import logging
 import struct
 import time
@@ -327,10 +328,17 @@ def _run_mandiant_capa(file_path: Path) -> tuple[list[Finding], dict[str, Any]]:
         return findings, out
 
     CAPA_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    # Redirect vivisect/envi symcache inside AegiScan's writable data dir so restricted homes never fail
+    import os
+
+    viv_cache = DEFAULT_DATA_DIR / "viv-cache"
+    viv_cache.mkdir(parents=True, exist_ok=True)
+    os.environ.setdefault("ENVI_SYMCACHE", str(viv_cache))
     # Silence noisy vivisect/capa internal loggers during analysis
     for noisy in ("vivisect", "envi", "vtrace", "capa"):
         logging.getLogger(noisy).setLevel(logging.ERROR)
 
+    extractor: Any = None
     try:
         ruleset = capa.rules.get_rules(rule_dirs, cache_dir=CAPA_CACHE_DIR, enable_cache=True)
         out["rules_loaded"] = len(ruleset.rules)
@@ -342,6 +350,7 @@ def _run_mandiant_capa(file_path: Path) -> tuple[list[Finding], dict[str, Any]]:
         else:
             backend = capa.loader.BACKEND_VIV
 
+        used_pefile_fallback = False
         try:
             extractor = capa.loader.get_extractor(
                 file_path,
@@ -364,10 +373,17 @@ def _run_mandiant_capa(file_path: Path) -> tuple[list[Finding], dict[str, Any]]:
                     should_save_workspace=False,
                     disable_progress=True,
                 )
+                used_pefile_fallback = True
             else:
                 raise
-        caps = capa.capabilities.common.find_capabilities(ruleset, extractor, disable_progress=True)
-        matched_rules = caps.matches
+
+        if used_pefile_fallback and hasattr(capa.capabilities.common, "find_file_capabilities"):
+            # flare-capa 10.x restricts PefileFeatureExtractor to file-scope rules only
+            file_caps = capa.capabilities.common.find_file_capabilities(ruleset, extractor, {})
+            matched_rules = file_caps[0] if isinstance(file_caps, tuple) else getattr(file_caps, "matches", {})
+        else:
+            caps = capa.capabilities.common.find_capabilities(ruleset, extractor, disable_progress=True)
+            matched_rules = caps.matches
 
         cap_list: list[dict[str, Any]] = []
         high_signal_namespaces = (
@@ -480,6 +496,26 @@ def _run_mandiant_capa(file_path: Path) -> tuple[list[Finding], dict[str, Any]]:
         out["capability_count"] = len(cap_list)
     except Exception as exc:
         out["error"] = str(exc)[:300]
+    finally:
+        # Release any Windows mmap/file handles opened by pefile/dnfile/vivisect inside capa.
+        # Vivisect's PE.PE parser holds an unclosed file handle inside a reference cycle until GC.
+        if extractor is not None:
+            for attr in ("pe", "dn", "binary"):
+                obj = getattr(extractor, attr, None)
+                close_fn = getattr(obj, "close", None)
+                if callable(close_fn):
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
+            close_ext = getattr(extractor, "close", None)
+            if callable(close_ext):
+                try:
+                    close_ext()
+                except Exception:
+                    pass
+            extractor = None
+        gc.collect()
 
     return findings, out
 
