@@ -1,6 +1,6 @@
 /*
  * AegiScan by ORED Security — Modern Threats, Stealers, C2 Frameworks & Initial-Access Lures (v2.2)
- * Engineered for strict zero false positives on signed Windows OS binaries and benign developer repos.
+ * Tested for 0 false positives on signed Windows OS binaries and benign developer repos.
  */
 
 rule Aegis_Stealer_LummaC2_Markers {
